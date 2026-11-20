@@ -2679,18 +2679,6 @@ async function shipbobOrdersSince(cfg, sinceIso, maxPages = 60, limit = 250) {
   }
   return out;
 }
-// DIAGNOSTIC (admin): newest few ShipBob orders, raw — to map order id / shipment id / reference_id.
-// Remove once the ShipBob ID sync is built.
-app.get('/api/shipbob/orders-probe', async (req, res) => {
-  if (!(await isAdminReq(req))) return res.status(403).json({ error: 'admins only' });
-  const conn = await getConnector('shipbob');
-  if (!conn) return res.status(400).json({ error: 'ShipBob not connected — add it on the ＋ page first.' });
-  try {
-    const body = await shipbobRequest(conn.config, `/${SHIPBOB_VER}/order?SortOrder=Newest&Page=1&Limit=3`);
-    const items = Array.isArray(body) ? body : (body.items || body.data || []);
-    res.json({ ok: true, count: items.length, sample: items.slice(0, 3) });
-  } catch (e) { send500(res, e, 502); }
-});
 const cNorm = s => String(s || '').toLowerCase().replace(/[.,#\-\/]/g, ' ').replace(/\s+/g, ' ').trim();
 const cKey = s => String(s || '').replace(/[^a-z0-9]/gi, '').toLowerCase();
 // street normaliser: drop unit designators so "Apt 232" == "232", "Suite 5" == "5", etc.
@@ -2916,37 +2904,6 @@ app.post('/api/floship/sync', async (req, res) => {
   try { res.json(await syncFloship()); }
   catch (e) { send500(res, e, 502); }
 });
-// DIAGNOSTIC (admin): fetch the Floship ORDERS endpoint and return the first couple of raw order
-// objects, so we can see which field holds the Floship ID (FS…) and which holds the Shopify order
-// number (CT…). Remove once the FSID sync is built.
-app.get('/api/floship/orders-probe', async (req, res) => {
-  if (!(await isAdminReq(req))) return res.status(403).json({ error: 'admins only' });
-  const conn = await getConnector('floship');
-  if (!conn) return res.status(400).json({ error: 'Floship not connected — add it on the ＋ page first.' });
-  const cfg = conn.config;
-  const auth = conn.meta?.auth || 'Token';
-  const base = String(cfg.base_url).replace(/\/+$/, '').replace(/\/(products|inventory|inventories|stock|skus?)$/i, '');
-  const candidates = [base + '/orders', base + '/order', String(cfg.base_url).replace(/\/+$/, '') + '/orders'];
-  const tried = [];
-  for (const url of Array.from(new Set(candidates))) {
-    try {
-      const [u, hdrs] = floshipAuthApply(auth, url, cfg.token);
-      const r = await fetch(u, { headers: { ...hdrs, Accept: 'application/json' } });
-      const text = await r.text();
-      let body; try { body = JSON.parse(text); } catch { body = text; }
-      if (!r.ok) { tried.push({ url, status: r.status }); continue; }
-      const list = Array.isArray(body) ? body : (body.results || body.data || body.orders || []);
-      return res.json({
-        ok: true, url, status: r.status,
-        shape: { isArray: Array.isArray(body), topKeys: body && typeof body === 'object' && !Array.isArray(body) ? Object.keys(body) : null,
-          count: Array.isArray(list) ? list.length : null, next: body?.next || null },
-        sample: Array.isArray(list) ? list.slice(0, 2) : body
-      });
-    } catch (e) { tried.push({ url, error: e.message }); }
-  }
-  res.status(502).json({ ok: false, tried });
-});
-
 // ---------- Floship order ID (FSID) → Shopify order (tag + metafield) ----------
 // Floship order object: reference = FSID ("FS12023977"), customer_reference = Shopify order number
 // ("CT25754510-RSHIP"). We match customer_reference → orders_cache.order_number → Shopify order GID,
@@ -3799,7 +3756,7 @@ async function getShopifyToken(cfg) {
 }
 
 // GraphQL Admin API — REST is unavailable to apps created after Shopify's 2025/2026 cutoff
-async function shopifyGraphql(cfg, query, variables = {}) {
+async function shopifyGraphql(cfg, query, variables = {}, attempt = 0) {
   const token = await getShopifyToken(cfg);
   const r = await fetch(`https://${cfg.store_domain}.myshopify.com/admin/api/${SHOPIFY_API_VERSION}/graphql.json`, {
     method: 'POST',
@@ -3807,6 +3764,15 @@ async function shopifyGraphql(cfg, query, variables = {}) {
     body: JSON.stringify({ query, variables })
   });
   const j = await r.json().catch(() => ({}));
+  // Shopify rate limit: HTTP 429, or a GraphQL error with code THROTTLED. Back off and retry a few
+  // times — bursts of writes (e.g. the ID-sync backfill) drain the cost bucket, which refills fast.
+  const throttled = r.status === 429 || (j.errors || []).some(e => /throttl/i.test(e?.extensions?.code || '') || /throttl/i.test(e?.message || ''));
+  if (throttled && attempt < 4) {
+    const retryAfter = parseFloat(r.headers.get('retry-after')) * 1000;
+    const wait = Math.min(Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : 1000 * 2 ** attempt, 5000) + Math.random() * 250;
+    await new Promise(res => setTimeout(res, wait));
+    return shopifyGraphql(cfg, query, variables, attempt + 1);
+  }
   if (!r.ok) throw new Error(`Shopify GraphQL → ${r.status}`);
   if (j.errors?.length) {
     const msg = j.errors.map(e => e.message).join('; ').slice(0, 300);
