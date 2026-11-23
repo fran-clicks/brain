@@ -5209,7 +5209,7 @@ async function buildDailyReport(idSync) {
     { type: 'section', text: { type: 'mrkdwn', text: `*📆 Week-to-date:* ${money(+wm.wtd, cur)}   ·   *Month-to-date:* ${money(+wm.mtd, cur)}` } },
     { type: 'section', text: { type: 'mrkdwn', text: `*🏆 Top sellers today:* ${topProdText}` } },
     { type: 'divider' },
-    { type: 'context', elements: [{ type: 'mrkdwn', text: '*📟 Communicator (today)*' }] },
+    { type: 'context', elements: [{ type: 'mrkdwn', text: `*📟 Communicator* · _today so far: 00:00–${new Date().toLocaleTimeString('en-GB', { timeZone: REPORT_TZ, hour: '2-digit', minute: '2-digit' })} London (partial day)_` }] },
     { type: 'section', fields: [
       { type: 'mrkdwn', text: `*📟 Devices sold*\n${commUnits}` },
       { type: 'mrkdwn', text: `*🛡️ Clicks Care*\n${commCare}  _(${commAttach}% attach)_` }
