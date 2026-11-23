@@ -5197,7 +5197,7 @@ async function buildDailyReport(idSync) {
   const appUrl = (process.env.RENDER_EXTERNAL_URL || process.env.APP_URL || 'https://clicks-brain.onrender.com').replace(/\/$/, '');
   const blocks = [
     { type: 'header', text: { type: 'plain_text', text: `📊 Daily report — ${today}`, emoji: true } },
-    { type: 'context', elements: [{ type: 'mrkdwn', text: '*💰 Sales*' }] },
+    { type: 'context', elements: [{ type: 'mrkdwn', text: `*💰 Sales* · _today so far: 00:00–${new Date().toLocaleTimeString('en-GB', { timeZone: REPORT_TZ, hour: '2-digit', minute: '2-digit' })} London (partial day)_` }] },
     { type: 'section', fields: [
       { type: 'mrkdwn', text: `*🛒 Orders today*\n${s.o0 || 0}  _(${delta(+s.o0, +s.o1)} vs yday · ${delta(+s.o0, +s.o7)} vs last wk)_` },
       { type: 'mrkdwn', text: `*💷 Revenue today*\n${money(+s.r0, cur)}  _(${delta(+s.r0, +s.r1)} vs yday · ${delta(+s.r0, +s.r7)} vs last wk)_` },
@@ -5205,6 +5205,7 @@ async function buildDailyReport(idSync) {
       { type: 'mrkdwn', text: `*🧾 Avg order value*\n${money(aov, cur)}` },
       { type: 'mrkdwn', text: `*✅ Fulfilled today*\n${fdt.toLocaleString()}` }
     ] },
+    { type: 'section', text: { type: 'mrkdwn', text: `*📅 Yesterday (full day):* ${s.o1 || 0} orders · ${money(+s.r1, cur)}` } },
     { type: 'section', text: { type: 'mrkdwn', text: `*📆 Week-to-date:* ${money(+wm.wtd, cur)}   ·   *Month-to-date:* ${money(+wm.mtd, cur)}` } },
     { type: 'section', text: { type: 'mrkdwn', text: `*🏆 Top sellers today:* ${topProdText}` } },
     { type: 'divider' },
