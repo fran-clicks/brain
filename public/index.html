@@ -636,6 +636,8 @@ footer{color:rgba(16,17,20,.45)}
       <div style="color:var(--muted);font-size:13px;margin-top:2px">Every Communicator order with its Floship / ShipBob IDs. Search by name, email, CT number or shipment ID. <span class="updating-pill" id="coUpdating"><div class="spin"></div>Loading…</span></div>
     </div>
     <span id="coAdminBar" style="display:none">
+      <input type="file" id="coImeiFile" accept=".csv,text/csv" style="display:none" onchange="coUploadImei(this)">
+      <button class="btn" onclick="document.getElementById('coImeiFile').click()" style="margin:0 6px 0 0;padding:6px 14px" title="Upload the 3PL IMEI email as CSV — matched to orders by shipment ID">📲 Upload IMEIs (CSV)</button>
       <button class="btn" id="coBackfillBtn" onclick="coBackfillEmails()" style="margin:0;padding:6px 14px" title="Fill customer emails on older orders (one-time)">✉️ Backfill emails</button>
     </span>
   </div>

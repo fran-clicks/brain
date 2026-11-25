@@ -130,16 +130,18 @@ function coRow(o) {
       <span style="font-size:12px;color:var(--muted)">${threepl}</span>
       <span id="co-caret-${key}" style="color:var(--muted)">▾</span>
     </div>
-    <div id="co-det-${key}" style="display:none;margin-top:10px;border-top:1px solid var(--line);padding-top:10px;font-size:13px">
+    <div id="co-det-${key}" data-email="${esc(o.email || '')}" style="display:none;margin-top:10px;border-top:1px solid var(--line);padding-top:10px;font-size:13px">
       <div class="grid two" style="gap:14px">
         <div><div style="color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em">Customer</div>
-          ${esc(name)}<br>${o.email ? `<a href="mailto:${esc(o.email)}">${esc(o.email)}</a><br>` : ''}${addr.phone ? esc(addr.phone) + '<br>' : ''}${addrText}</div>
+          ${esc(name)}<br>${o.email ? `<a href="mailto:${esc(o.email)}">${esc(o.email)}</a><br>` : '<span style="color:var(--muted)">no email on file</span><br>'}${addr.phone ? esc(addr.phone) + '<br>' : ''}${addrText}</div>
         <div><div style="color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em">3PL</div>
           ${o.fsid ? `Floship: <a href="https://admin.floship.com/order/${esc(flDigits)}" target="_blank">${esc(o.fsid)}</a><br>` : ''}
           ${o.sb_order_id ? `ShipBob order: ${esc(o.sb_order_id)}<br>` : ''}
           ${o.sb_shipment_id ? `ShipBob shipment: ${esc(o.sb_shipment_id)}<br>` : ''}
           ${!o.fsid && !o.sb_shipment_id ? '<span style="color:var(--muted)">no 3PL ID yet</span>' : ''}</div>
       </div>
+      <div style="margin-top:10px"><div style="color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em">IMEIs</div>${(o.imeis && o.imeis.length) ? o.imeis.map(esc).join('<br>') : '<span style="color:var(--muted)">none uploaded yet</span>'}</div>
+      <div style="margin-top:10px"><div style="color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em">Gorgias tickets</div><div id="co-tix-${key}"><span style="color:var(--muted)">—</span></div></div>
       <div style="margin-top:10px"><div style="color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em">Items</div>${items || '—'}</div>
       ${tags ? `<div style="margin-top:10px"><div style="color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em">Tags</div>${tags}</div>` : ''}
       ${adminLink ? `<div style="margin-top:10px"><a href="${adminLink}" target="_blank" style="font-weight:600">Open in Shopify →</a></div>` : ''}
@@ -152,6 +154,36 @@ function coToggle(key) {
   const open = d.style.display === 'none';
   d.style.display = open ? 'block' : 'none';
   if (c) c.textContent = open ? '▴' : '▾';
+  if (open && d.dataset.email) coLoadTickets(key, d.dataset.email);
+}
+async function coLoadTickets(key, email) {
+  const box = document.getElementById('co-tix-' + key);
+  if (!box || box.dataset.loaded) return;
+  box.dataset.loaded = '1';
+  box.innerHTML = '<span style="color:var(--muted)">Loading…</span>';
+  try {
+    const r = await api('/api/communicator/tickets?email=' + encodeURIComponent(email));
+    if (!r.tickets || !r.tickets.length) { box.innerHTML = '<span style="color:var(--muted)">No Gorgias tickets for this email.</span>'; return; }
+    const base = r.gorgias_domain ? `https://${r.gorgias_domain}.gorgias.com/app/ticket/` : '';
+    box.innerHTML = r.tickets.map(t => {
+      const d = t.created_datetime ? new Date(t.created_datetime).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : '';
+      const label = `#${t.gorgias_id}${t.subject ? ' · ' + esc(t.subject) : ''} <span style="color:var(--muted)">(${esc(t.status || '')}${d ? ' · ' + d : ''})</span>`;
+      return base ? `<a href="${base}${t.gorgias_id}" target="_blank">${label}</a>` : label;
+    }).join('<br>');
+  } catch (e) { box.dataset.loaded = ''; box.innerHTML = '⚠️ ' + e.message; }
+}
+async function coUploadImei(input) {
+  const file = input.files && input.files[0];
+  if (!file) return;
+  const note = document.getElementById('coNote');
+  note.textContent = 'Uploading IMEIs…';
+  try {
+    const csv = await file.text();
+    const r = await api('/api/communicator/imei-upload', { method: 'POST', body: JSON.stringify({ csv }) });
+    note.textContent = `📲 IMEIs: ${r.inserted} added · ${r.parsed} rows · ${r.shipments} shipments (${r.matched_orders} matched to orders, ${r.unmatched_shipments} unmatched) · columns used: ${r.shipment_col} / ${r.imei_col}`;
+    coSearch(document.getElementById('coSearch').value || ''); // refresh so IMEIs show
+  } catch (e) { note.textContent = '⚠️ ' + e.message; }
+  finally { input.value = ''; }
 }
 async function coBackfillEmails() {
   const btn = document.getElementById('coBackfillBtn');

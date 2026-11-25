@@ -453,6 +453,12 @@ async function initDb() {
     CREATE INDEX IF NOT EXISTS idx_oc_fulfilled ON orders_cache (fulfilled_at);
     CREATE INDEX IF NOT EXISTS idx_oc_order_number ON orders_cache (order_number);
     CREATE INDEX IF NOT EXISTS idx_oc_email ON orders_cache (lower(email));
+    CREATE INDEX IF NOT EXISTS idx_tc_cust_email ON tickets_cache (lower(customer_email));
+    -- scanned device IMEIs uploaded from the 3PL email, keyed by shipment id (matches Floship FSID / ShipBob shipment or order id)
+    CREATE TABLE IF NOT EXISTS device_imeis (
+      shipment_id TEXT, imei TEXT, source TEXT DEFAULT '', uploaded_at TIMESTAMPTZ DEFAULT now(),
+      PRIMARY KEY (shipment_id, imei));
+    CREATE INDEX IF NOT EXISTS idx_di_imei ON device_imeis (imei);
     CREATE TABLE IF NOT EXISTS consistency_dismissed (
       order_number TEXT PRIMARY KEY, dismissed_by TEXT DEFAULT '', dismissed_at TIMESTAMPTZ DEFAULT now());
     CREATE TABLE IF NOT EXISTS repair_tickets (
@@ -3902,18 +3908,21 @@ app.get('/api/communicator/orders', async (req, res) => {
   const limit = Math.min(Math.max(parseInt(req.query.limit) || 25, 1), 100);
   const offset = Math.max(parseInt(req.query.offset) || 0, 0);
   const params = [COMMUNICATOR_PRODUCT_ID];
+  const IMEI_MATCH = `di.shipment_id IN (fo.fsid, so.shipment_id, so.sb_order_id)`;
   let where = `EXISTS (SELECT 1 FROM jsonb_array_elements(oc.items) it WHERE it->>'product_id' = $1)`;
   if (q) {
     params.push(`%${q}%`);
     where += ` AND (oc.order_number ILIKE $2 OR oc.email ILIKE $2 OR oc.ship_address->>'name' ILIKE $2
-      OR fo.fsid ILIKE $2 OR so.shipment_id ILIKE $2 OR so.sb_order_id ILIKE $2)`;
+      OR fo.fsid ILIKE $2 OR so.shipment_id ILIKE $2 OR so.sb_order_id ILIKE $2
+      OR EXISTS (SELECT 1 FROM device_imeis di WHERE di.imei ILIKE $2 AND ${IMEI_MATCH}))`;
   }
   params.push(limit + 1, offset);
   try {
     const rows = (await pool.query(
       `SELECT oc.shopify_id, oc.order_number, oc.created_at, oc.email, oc.country, oc.currency, oc.total_price,
               oc.financial_status, oc.fulfillment_status, oc.cancelled_at, oc.ship_address, oc.items, oc.order_tags,
-              fo.fsid, so.shipment_id sb_shipment_id, so.sb_order_id
+              fo.fsid, so.shipment_id sb_shipment_id, so.sb_order_id,
+              (SELECT array_agg(DISTINCT di.imei) FROM device_imeis di WHERE ${IMEI_MATCH}) imeis
        FROM orders_cache oc
        LEFT JOIN floship_orders fo ON fo.order_ref = oc.order_number
        LEFT JOIN shipbob_orders so ON so.shopify_id = oc.shopify_id::text
@@ -3923,6 +3932,67 @@ app.get('/api/communicator/orders', async (req, res) => {
     const hasMore = rows.length > limit;
     const admin_base = shopifyAdminOrderBase((await getConnector('shopify'))?.config?.store_domain);
     res.json({ hasMore, offset, limit, rows: rows.slice(0, limit), admin_base });
+  } catch (e) { send500(res, e, 502); }
+});
+// minimal CSV parser (handles quoted fields) → { headers, rows[] }
+function parseCsvRows(text) {
+  const lines = String(text).replace(/\r\n?/g, '\n').split('\n').filter(l => l.trim().length);
+  if (!lines.length) return { headers: [], rows: [] };
+  const split = l => {
+    const out = []; let cur = '', q = false;
+    for (let i = 0; i < l.length; i++) {
+      const c = l[i];
+      if (q) { if (c === '"') { if (l[i + 1] === '"') { cur += '"'; i++; } else q = false; } else cur += c; }
+      else if (c === '"') q = true;
+      else if (c === ',') { out.push(cur); cur = ''; }
+      else cur += c;
+    }
+    out.push(cur); return out;
+  };
+  const headers = split(lines[0]).map(h => h.trim());
+  const rows = lines.slice(1).map(l => { const cells = split(l); const o = {}; headers.forEach((h, i) => o[h] = (cells[i] || '').trim()); return o; });
+  return { headers, rows };
+}
+// upload the 3PL IMEI email (CSV): rows of shipment-id + IMEI → device_imeis, matched to orders by shipment id
+app.post('/api/communicator/imei-upload', async (req, res) => {
+  if (!(await isAdminReq(req))) return res.status(403).json({ error: 'admins only' });
+  const csv = String(req.body?.csv || '');
+  if (!csv.trim()) return res.status(400).json({ error: 'No CSV content provided.' });
+  try {
+    await pool.query(`CREATE TABLE IF NOT EXISTS device_imeis (shipment_id TEXT, imei TEXT, source TEXT DEFAULT '', uploaded_at TIMESTAMPTZ DEFAULT now(), PRIMARY KEY (shipment_id, imei))`);
+    const { headers, rows } = parseCsvRows(csv);
+    const find = re => headers.find(h => re.test(h));
+    const shipCol = find(/shipment/i) || find(/ship.?id/i) || find(/reference/i) || find(/\border\b/i);
+    const imeiCol = find(/imei/i) || find(/serial/i);
+    if (!shipCol || !imeiCol) return res.status(400).json({ error: `Couldn't find the shipment-id and IMEI columns. Headers found: ${headers.join(', ') || '(none)'}` });
+    let inserted = 0, skipped = 0; const shipIds = new Set();
+    for (const r of rows) {
+      const sid = String(r[shipCol] || '').trim();
+      const imei = String(r[imeiCol] || '').trim();
+      if (!sid || !imei) { skipped++; continue; }
+      shipIds.add(sid);
+      const q = await pool.query(`INSERT INTO device_imeis (shipment_id, imei, source) VALUES ($1,$2,'upload') ON CONFLICT (shipment_id, imei) DO NOTHING`, [sid, imei]);
+      if (q.rowCount) inserted++;
+    }
+    const ids = [...shipIds];
+    const matched = ids.length ? (await pool.query(
+      `SELECT count(*)::int c FROM (SELECT unnest($1::text[]) s) x
+       WHERE EXISTS (SELECT 1 FROM floship_orders WHERE fsid = s)
+          OR EXISTS (SELECT 1 FROM shipbob_orders WHERE shipment_id = s OR sb_order_id = s)`, [ids])).rows[0]?.c || 0 : 0;
+    res.json({ parsed: rows.length, inserted, skipped, shipments: shipIds.size, matched_orders: matched, unmatched_shipments: shipIds.size - matched, shipment_col: shipCol, imei_col: imeiCol });
+  } catch (e) { send500(res, e, 502); }
+});
+// Gorgias tickets for a customer email (shown in the order details) — id, subject, status + a link
+app.get('/api/communicator/tickets', async (req, res) => {
+  if (!(await isAdminReq(req))) return res.status(403).json({ error: 'admins only' });
+  const email = String(req.query.email || '').trim().toLowerCase();
+  if (!email) return res.json({ tickets: [], gorgias_domain: null });
+  try {
+    const domain = (await getConnector('gorgias'))?.config?.domain || process.env.GORGIAS_DOMAIN || null;
+    const tickets = (await pool.query(
+      `SELECT gorgias_id, subject, status, channel, created_datetime FROM tickets_cache
+       WHERE lower(customer_email) = $1 ORDER BY created_datetime DESC LIMIT 25`, [email])).rows;
+    res.json({ gorgias_domain: domain, tickets });
   } catch (e) { send500(res, e, 502); }
 });
 
