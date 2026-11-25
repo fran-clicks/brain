@@ -449,6 +449,8 @@ async function initDb() {
     ALTER TABLE orders_cache ADD COLUMN IF NOT EXISTS cancel_reason TEXT DEFAULT '';
     ALTER TABLE orders_cache ADD COLUMN IF NOT EXISTS ship_address JSONB;
     ALTER TABLE orders_cache ADD COLUMN IF NOT EXISTS email TEXT DEFAULT '';
+    ALTER TABLE orders_cache ADD COLUMN IF NOT EXISTS is_communicator BOOLEAN DEFAULT false;
+    CREATE INDEX IF NOT EXISTS idx_oc_comm ON orders_cache (created_at DESC) WHERE is_communicator;
     CREATE INDEX IF NOT EXISTS idx_oc_created ON orders_cache (created_at);
     CREATE INDEX IF NOT EXISTS idx_oc_fulfilled ON orders_cache (fulfilled_at);
     CREATE INDEX IF NOT EXISTS idx_oc_order_number ON orders_cache (order_number);
@@ -3855,17 +3857,18 @@ async function upsertShopifyOrders(orders) {
   let n = 0;
   for (const o of orders) {
     await pool.query(
-      `INSERT INTO orders_cache (shopify_id, order_number, created_at, cancelled_at, currency, total_price, country, financial_status, fulfillment_status, items, order_tags, updated_at, fulfilled_at, archived_at, cancel_reason, ship_address, email, synced_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,now())
+      `INSERT INTO orders_cache (shopify_id, order_number, created_at, cancelled_at, currency, total_price, country, financial_status, fulfillment_status, items, order_tags, updated_at, fulfilled_at, archived_at, cancel_reason, ship_address, email, is_communicator, synced_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,now())
        ON CONFLICT (shopify_id) DO UPDATE SET order_number=$2, created_at=$3, cancelled_at=$4, currency=$5,
-         total_price=$6, country=$7, financial_status=$8, fulfillment_status=$9, items=$10, order_tags=$11, updated_at=$12, fulfilled_at=$13, archived_at=$14, cancel_reason=$15, ship_address=$16, email=$17, synced_at=now()`,
+         total_price=$6, country=$7, financial_status=$8, fulfillment_status=$9, items=$10, order_tags=$11, updated_at=$12, fulfilled_at=$13, archived_at=$14, cancel_reason=$15, ship_address=$16, email=$17, is_communicator=$18, synced_at=now()`,
       [o.id, o.name || '', o.created_at || null, o.cancelled_at || null, o.currency || '',
        Number(o.total_price) || 0, o.country || '',
        o.financial_status || '', o.fulfillment_status || 'unfulfilled',
        JSON.stringify((o.line_items || []).map(li => ({ title: li.title, sku: li.sku, qty: li.quantity, variant: li.variant || '', product_id: li.product_id || '' }))),
        JSON.stringify(o.tags || []),
        o.updated_at || null, o.fulfilled_at || null, o.archived_at || null, o.cancel_reason || '',
-       o.ship_address ? JSON.stringify(o.ship_address) : null, o.email || '']);
+       o.ship_address ? JSON.stringify(o.ship_address) : null, o.email || '',
+       (o.line_items || []).some(li => String(li.product_id || '') === COMMUNICATOR_PRODUCT_ID)]);
     n++;
   }
   return n;
@@ -3907,14 +3910,14 @@ app.get('/api/communicator/orders', async (req, res) => {
   const q = String(req.query.q || '').trim();
   const limit = Math.min(Math.max(parseInt(req.query.limit) || 25, 1), 100);
   const offset = Math.max(parseInt(req.query.offset) || 0, 0);
-  const params = [COMMUNICATOR_PRODUCT_ID];
+  const params = [];
   const IMEI_MATCH = `di.shipment_id IN (fo.fsid, so.shipment_id, so.sb_order_id)`;
-  let where = `EXISTS (SELECT 1 FROM jsonb_array_elements(oc.items) it WHERE it->>'product_id' = $1)`;
+  let where = `oc.is_communicator`; // indexed flag — fast, no per-row JSON scan
   if (q) {
     params.push(`%${q}%`);
-    where += ` AND (oc.order_number ILIKE $2 OR oc.email ILIKE $2 OR oc.ship_address->>'name' ILIKE $2
-      OR fo.fsid ILIKE $2 OR so.shipment_id ILIKE $2 OR so.sb_order_id ILIKE $2
-      OR EXISTS (SELECT 1 FROM device_imeis di WHERE di.imei ILIKE $2 AND ${IMEI_MATCH}))`;
+    where += ` AND (oc.order_number ILIKE $1 OR oc.email ILIKE $1 OR oc.ship_address->>'name' ILIKE $1
+      OR fo.fsid ILIKE $1 OR so.shipment_id ILIKE $1 OR so.sb_order_id ILIKE $1
+      OR EXISTS (SELECT 1 FROM device_imeis di WHERE di.imei ILIKE $1 AND ${IMEI_MATCH}))`;
   }
   params.push(limit + 1, offset);
   try {
@@ -5620,9 +5623,25 @@ initDb()
     });
     bootSync().catch(e => console.error('boot sync:', e.message));
     backfillNonSupport().catch(e => console.error('non_support backfill:', e.message)); // runs after listen so it never blocks boot
+    backfillIsCommunicator().catch(e => console.error('is_communicator backfill:', e.message)); // one-time flag for the Communicator Orders tab
   })
   .catch((e) => { console.error('DB init failed:', e); process.exit(1); });
 
+// one-time, in the background: set is_communicator on existing orders (new/updated rows get it at upsert)
+async function backfillIsCommunicator() {
+  const migV = (await pool.query(`SELECT v FROM sync_state WHERE k='migrations'`)).rows[0]?.v || {};
+  if (migV.is_communicator_v1) return;
+  const client = await pool.connect();
+  try {
+    await client.query('SET statement_timeout = 0'); // one-time full scan — don't let the pool cap kill it
+    const r = await client.query(`UPDATE orders_cache SET is_communicator = true
+      WHERE coalesce(is_communicator,false) = false
+        AND EXISTS (SELECT 1 FROM jsonb_array_elements(items) it WHERE it->>'product_id' = $1)`, [COMMUNICATOR_PRODUCT_ID]);
+    await client.query(`INSERT INTO sync_state (k, v) VALUES ('migrations', $1::jsonb)
+      ON CONFLICT (k) DO UPDATE SET v = sync_state.v || $1::jsonb`, [JSON.stringify({ is_communicator_v1: true })]);
+    console.log(`is_communicator backfill: flagged ${r.rowCount} Communicator orders`);
+  } finally { client.release(); }
+}
 // one-time, in the background: set non_support=true on existing tagged tickets (new/updated rows get it at sync time)
 async function backfillNonSupport() {
   const migV = (await pool.query(`SELECT v FROM sync_state WHERE k='migrations'`)).rows[0]?.v || {};
