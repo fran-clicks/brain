@@ -234,6 +234,7 @@ footer{color:rgba(16,17,20,.45)}
   <button data-s="home" class="active">🏠 Overview</button>
   <button data-s="gorgias">🎧 Gorgias</button>
   <button data-s="communicator">📟 Communicator</button>
+  <button data-s="commorders">🔎 Communicator Orders</button>
   <button data-s="repairs">🔧 Communicator repairs</button>
   <button data-s="klaviyo">✉️ Klaviyo</button>
   <button data-s="sales">🛒 Shopify</button>
@@ -625,6 +626,25 @@ footer{color:rgba(16,17,20,.45)}
   <input class="search" id="repSearch" placeholder="Search customer, email, subject, model…">
   <div id="repCards" class="rep-cards"></div>
   <div class="note" id="repNote" style="margin-top:10px"></div>
+</div>
+
+<!-- COMMUNICATOR ORDERS (searchable DB: Shopify order + Floship/ShipBob IDs [+ IMEI later]) -->
+<div class="section" id="s-commorders">
+  <div class="synchead">
+    <div>
+      <div style="font-size:22px;font-weight:800;letter-spacing:-.01em">🔎 Communicator Orders</div>
+      <div style="color:var(--muted);font-size:13px;margin-top:2px">Every Communicator order with its Floship / ShipBob IDs. Search by name, email, CT number or shipment ID. <span class="updating-pill" id="coUpdating"><div class="spin"></div>Loading…</span></div>
+    </div>
+    <span id="coAdminBar" style="display:none">
+      <button class="btn" id="coBackfillBtn" onclick="coBackfillEmails()" style="margin:0;padding:6px 14px" title="Fill customer emails on older orders (one-time)">✉️ Backfill emails</button>
+    </span>
+  </div>
+  <input class="search" id="coSearch" placeholder="Search name, email, CT number or shipment ID…" style="margin-top:12px">
+  <div id="coList" style="margin-top:10px"></div>
+  <div style="text-align:center;margin-top:12px">
+    <button class="btn" id="coMoreBtn" onclick="coLoadMore()" style="display:none;padding:7px 18px">Load more</button>
+  </div>
+  <div class="note" id="coNote" style="margin-top:10px"></div>
 </div>
 
 <!-- UK STOCK -->

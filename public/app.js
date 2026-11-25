@@ -54,6 +54,7 @@ document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
   if (s === 'fulfillment') loadFulfillment();
   if (s === 'freight') loadFreight();
   if (s === 'communicator') loadCommunicator();
+  if (s === 'commorders') loadCommOrders();
   if (s === 'repairs') loadRepairs();
   if (s === 'conn') { loadConnectorTypes(); loadConnectors(); loadRequests(); loadMembers(); loadHealth(); }
   try { history.replaceState(null, '', '#' + s); } catch (e) {}
@@ -69,6 +70,106 @@ function openTabFromHash() {
   if (s === 'klaviyo' && parts[1] === 'mail' && parts[2]) setTimeout(() => openMail(decodeURIComponent(parts[2])), 400);
 }
 window.addEventListener('hashchange', openTabFromHash);
+
+// ---------- Communicator Orders (searchable DB: order + Floship/ShipBob IDs) ----------
+let coOffset = 0, coQuery = '', coAdminBase = '', coLoading = false, coSearchTimer = null;
+function loadCommOrders() {
+  document.getElementById('coAdminBar').style.display = window.isAdmin ? 'inline' : 'none';
+  if (!document.getElementById('coList').children.length) coSearch(document.getElementById('coSearch').value || '');
+}
+document.getElementById('coSearch').oninput = (e) => {
+  clearTimeout(coSearchTimer);
+  coSearchTimer = setTimeout(() => coSearch(e.target.value), 300);
+};
+async function coSearch(q) {
+  coQuery = (q || '').trim();
+  coOffset = 0;
+  document.getElementById('coList').innerHTML = '';
+  await coFetch(true);
+}
+async function coLoadMore() { await coFetch(false); }
+async function coFetch(reset) {
+  if (coLoading) return;
+  coLoading = true;
+  document.getElementById('coUpdating').classList.add('on');
+  if (reset) document.getElementById('coNote').textContent = 'Searching…';
+  try {
+    const r = await api(`/api/communicator/orders?q=${encodeURIComponent(coQuery)}&offset=${coOffset}&limit=25`);
+    coAdminBase = r.admin_base || '';
+    const list = document.getElementById('coList');
+    if (reset && !r.rows.length) {
+      document.getElementById('coNote').textContent = coQuery ? 'No Communicator orders match that search.' : 'No Communicator orders found.';
+    } else {
+      list.insertAdjacentHTML('beforeend', r.rows.map(coRow).join(''));
+      const shown = list.querySelectorAll('.co-row').length;
+      document.getElementById('coNote').textContent = `${shown} shown${r.hasMore ? ' · more available' : ''}`;
+    }
+    coOffset += r.rows.length;
+    document.getElementById('coMoreBtn').style.display = r.hasMore ? 'inline-flex' : 'none';
+  } catch (e) { document.getElementById('coNote').textContent = '⚠️ ' + e.message; }
+  finally { coLoading = false; document.getElementById('coUpdating').classList.remove('on'); }
+}
+function coRow(o) {
+  const addr = o.ship_address || {};
+  const name = addr.name || '—';
+  const date = o.created_at ? new Date(o.created_at).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : '';
+  const ff = o.cancelled_at ? '<span style="color:var(--red)">cancelled</span>' : esc(o.fulfillment_status || '');
+  const threepl = o.fsid ? `FS ${esc(o.fsid)}` : (o.sb_shipment_id ? `SB ${esc(o.sb_shipment_id)}` : '—');
+  const key = String(o.shopify_id);
+  const items = (o.items || []).map(it => `${esc(it.title || '')}${it.variant ? ` (${esc(it.variant)})` : ''} ×${it.qty || 1}`).join('<br>');
+  const addrText = [addr.address1, addr.address2, [addr.city, addr.state, addr.zip].filter(Boolean).join(' '), addr.country].filter(Boolean).map(esc).join('<br>');
+  const tags = (o.order_tags || []).map(t => `<span style="background:rgba(16,17,20,.06);border-radius:5px;padding:1px 6px;font-size:11px;margin:0 3px 3px 0;display:inline-block">${esc(t)}</span>`).join('');
+  const adminLink = coAdminBase ? `${coAdminBase}${o.shopify_id}` : '';
+  const flDigits = String(o.fsid || '').replace(/\D/g, '');
+  return `<div class="co-row" style="border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-bottom:8px">
+    <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;cursor:pointer" onclick="coToggle('${key}')">
+      <b style="min-width:130px">${esc(o.order_number || '')}</b>
+      <span style="flex:1;min-width:140px">${esc(name)}</span>
+      <span style="color:var(--muted);font-size:12px;min-width:90px">${date}</span>
+      <span style="font-size:12px">${o.country ? esc(o.country) + ' · ' : ''}${ff}</span>
+      <span style="font-size:12px;color:var(--muted)">${threepl}</span>
+      <span id="co-caret-${key}" style="color:var(--muted)">▾</span>
+    </div>
+    <div id="co-det-${key}" style="display:none;margin-top:10px;border-top:1px solid var(--line);padding-top:10px;font-size:13px">
+      <div class="grid two" style="gap:14px">
+        <div><div style="color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em">Customer</div>
+          ${esc(name)}<br>${o.email ? `<a href="mailto:${esc(o.email)}">${esc(o.email)}</a><br>` : ''}${addr.phone ? esc(addr.phone) + '<br>' : ''}${addrText}</div>
+        <div><div style="color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em">3PL</div>
+          ${o.fsid ? `Floship: <a href="https://admin.floship.com/order/${esc(flDigits)}" target="_blank">${esc(o.fsid)}</a><br>` : ''}
+          ${o.sb_order_id ? `ShipBob order: ${esc(o.sb_order_id)}<br>` : ''}
+          ${o.sb_shipment_id ? `ShipBob shipment: ${esc(o.sb_shipment_id)}<br>` : ''}
+          ${!o.fsid && !o.sb_shipment_id ? '<span style="color:var(--muted)">no 3PL ID yet</span>' : ''}</div>
+      </div>
+      <div style="margin-top:10px"><div style="color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em">Items</div>${items || '—'}</div>
+      ${tags ? `<div style="margin-top:10px"><div style="color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em">Tags</div>${tags}</div>` : ''}
+      ${adminLink ? `<div style="margin-top:10px"><a href="${adminLink}" target="_blank" style="font-weight:600">Open in Shopify →</a></div>` : ''}
+    </div>
+  </div>`;
+}
+function coToggle(key) {
+  const d = document.getElementById('co-det-' + key);
+  const c = document.getElementById('co-caret-' + key);
+  const open = d.style.display === 'none';
+  d.style.display = open ? 'block' : 'none';
+  if (c) c.textContent = open ? '▴' : '▾';
+}
+async function coBackfillEmails() {
+  const btn = document.getElementById('coBackfillBtn');
+  btn.disabled = true;
+  const note = document.getElementById('coNote');
+  try {
+    let total = 0, done = false, guard = 0;
+    while (!done && guard++ < 200) {
+      const r = await api('/api/orders/backfill-email', { method: 'POST', body: '{}' });
+      total += r.updated || 0;
+      done = r.done;
+      note.textContent = `Backfilling customer emails… ${total} filled so far${done ? '' : ' (still working…)'}`;
+      if (!done) await new Promise(res => setTimeout(res, 400));
+    }
+    note.textContent = `✉️ Email backfill complete — ${total} orders updated. Email search now works across history.`;
+  } catch (e) { note.textContent = '⚠️ ' + e.message; }
+  finally { btn.disabled = false; }
+}
 
 // ---------- fulfillment (ShipBob) ----------
 let sbItems = [];

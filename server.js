@@ -448,8 +448,11 @@ async function initDb() {
     ALTER TABLE orders_cache ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ;
     ALTER TABLE orders_cache ADD COLUMN IF NOT EXISTS cancel_reason TEXT DEFAULT '';
     ALTER TABLE orders_cache ADD COLUMN IF NOT EXISTS ship_address JSONB;
+    ALTER TABLE orders_cache ADD COLUMN IF NOT EXISTS email TEXT DEFAULT '';
     CREATE INDEX IF NOT EXISTS idx_oc_created ON orders_cache (created_at);
     CREATE INDEX IF NOT EXISTS idx_oc_fulfilled ON orders_cache (fulfilled_at);
+    CREATE INDEX IF NOT EXISTS idx_oc_order_number ON orders_cache (order_number);
+    CREATE INDEX IF NOT EXISTS idx_oc_email ON orders_cache (lower(email));
     CREATE TABLE IF NOT EXISTS consistency_dismissed (
       order_number TEXT PRIMARY KEY, dismissed_by TEXT DEFAULT '', dismissed_at TIMESTAMPTZ DEFAULT now());
     CREATE TABLE IF NOT EXISTS repair_tickets (
@@ -3791,6 +3794,7 @@ query Orders($cursor: String, $q: String, $sortKey: OrderSortKeys!) {
     pageInfo { hasNextPage endCursor }
     nodes {
       legacyResourceId name createdAt updatedAt cancelledAt cancelReason closedAt tags
+      email
       currencyCode
       totalPriceSet { shopMoney { amount } }
       displayFinancialStatus displayFulfillmentStatus
@@ -3812,6 +3816,7 @@ function normalizeOrder(n) {
     updated_at: n.updatedAt || null,
     currency: n.currencyCode || '',
     total_price: n.totalPriceSet?.shopMoney?.amount || 0,
+    email: n.email || '',
     country: n.shippingAddress?.countryCodeV2 || '',
     ship_address: n.shippingAddress ? {
       name: n.shippingAddress.name || '', company: n.shippingAddress.company || '',
@@ -3844,21 +3849,83 @@ async function upsertShopifyOrders(orders) {
   let n = 0;
   for (const o of orders) {
     await pool.query(
-      `INSERT INTO orders_cache (shopify_id, order_number, created_at, cancelled_at, currency, total_price, country, financial_status, fulfillment_status, items, order_tags, updated_at, fulfilled_at, archived_at, cancel_reason, ship_address, synced_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,now())
+      `INSERT INTO orders_cache (shopify_id, order_number, created_at, cancelled_at, currency, total_price, country, financial_status, fulfillment_status, items, order_tags, updated_at, fulfilled_at, archived_at, cancel_reason, ship_address, email, synced_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,now())
        ON CONFLICT (shopify_id) DO UPDATE SET order_number=$2, created_at=$3, cancelled_at=$4, currency=$5,
-         total_price=$6, country=$7, financial_status=$8, fulfillment_status=$9, items=$10, order_tags=$11, updated_at=$12, fulfilled_at=$13, archived_at=$14, cancel_reason=$15, ship_address=$16, synced_at=now()`,
+         total_price=$6, country=$7, financial_status=$8, fulfillment_status=$9, items=$10, order_tags=$11, updated_at=$12, fulfilled_at=$13, archived_at=$14, cancel_reason=$15, ship_address=$16, email=$17, synced_at=now()`,
       [o.id, o.name || '', o.created_at || null, o.cancelled_at || null, o.currency || '',
        Number(o.total_price) || 0, o.country || '',
        o.financial_status || '', o.fulfillment_status || 'unfulfilled',
        JSON.stringify((o.line_items || []).map(li => ({ title: li.title, sku: li.sku, qty: li.quantity, variant: li.variant || '', product_id: li.product_id || '' }))),
        JSON.stringify(o.tags || []),
        o.updated_at || null, o.fulfilled_at || null, o.archived_at || null, o.cancel_reason || '',
-       o.ship_address ? JSON.stringify(o.ship_address) : null]);
+       o.ship_address ? JSON.stringify(o.ship_address) : null, o.email || '']);
     n++;
   }
   return n;
 }
+// one-time backfill of the order email onto existing cached orders (new orders get it via the normal
+// sync). Time-boxed + resumable via sync_state; the tab auto-loops it until done.
+app.post('/api/orders/backfill-email', async (req, res) => {
+  if (!(await isAdminReq(req))) return res.status(403).json({ error: 'admins only' });
+  const conn = await getConnector('shopify');
+  if (!conn) return res.status(400).json({ error: 'Shopify not connected.' });
+  const st = (await pool.query(`SELECT v FROM sync_state WHERE k='email_backfill'`)).rows[0]?.v || {};
+  if (st.done && !req.query.reset) {
+    const remaining = (await pool.query(`SELECT count(*)::int c FROM orders_cache WHERE coalesce(email,'')=''`)).rows[0]?.c || 0;
+    return res.json({ done: true, remaining, note: 'email backfill complete' });
+  }
+  let cursor = req.query.reset ? null : (st.cursor || null);
+  let pages = 0, updated = 0, done = false; const t0 = Date.now();
+  try {
+    while (Date.now() - t0 < 20000) {
+      const { orders, next } = await fetchOrdersPage(conn.config, { cursor, sortKey: 'CREATED_AT' });
+      for (const o of orders) {
+        if (!o.email) continue;
+        const r = await pool.query(`UPDATE orders_cache SET email=$2 WHERE shopify_id=$1 AND coalesce(email,'')=''`, [o.id, o.email]);
+        if (r.rowCount) updated++;
+      }
+      pages++; cursor = next;
+      if (!next) { done = true; break; }
+    }
+    await pool.query(`INSERT INTO sync_state (k,v) VALUES ('email_backfill',$1) ON CONFLICT (k) DO UPDATE SET v=$1`,
+      [JSON.stringify({ cursor: done ? null : cursor, done, last_run: new Date().toISOString() })]);
+    res.json({ pages, updated, done, more: !done });
+  } catch (e) { send500(res, e, 502); }
+});
+
+// ---------- Communicator orders (searchable DB: Shopify order + Floship/ShipBob IDs [+ IMEI later]) ----------
+// A Communicator order = an orders_cache row with a line item for the Communicator device product id.
+app.get('/api/communicator/orders', async (req, res) => {
+  if (!(await isAdminReq(req))) return res.status(403).json({ error: 'admins only' });
+  const q = String(req.query.q || '').trim();
+  const limit = Math.min(Math.max(parseInt(req.query.limit) || 25, 1), 100);
+  const offset = Math.max(parseInt(req.query.offset) || 0, 0);
+  const params = [COMMUNICATOR_PRODUCT_ID];
+  let where = `EXISTS (SELECT 1 FROM jsonb_array_elements(oc.items) it WHERE it->>'product_id' = $1)`;
+  if (q) {
+    params.push(`%${q}%`);
+    where += ` AND (oc.order_number ILIKE $2 OR oc.email ILIKE $2 OR oc.ship_address->>'name' ILIKE $2
+      OR fo.fsid ILIKE $2 OR so.shipment_id ILIKE $2 OR so.sb_order_id ILIKE $2)`;
+  }
+  params.push(limit + 1, offset);
+  try {
+    const rows = (await pool.query(
+      `SELECT oc.shopify_id, oc.order_number, oc.created_at, oc.email, oc.country, oc.currency, oc.total_price,
+              oc.financial_status, oc.fulfillment_status, oc.cancelled_at, oc.ship_address, oc.items, oc.order_tags,
+              fo.fsid, so.shipment_id sb_shipment_id, so.sb_order_id
+       FROM orders_cache oc
+       LEFT JOIN floship_orders fo ON fo.order_ref = oc.order_number
+       LEFT JOIN shipbob_orders so ON so.shopify_id = oc.shopify_id::text
+       WHERE ${where}
+       ORDER BY oc.created_at DESC NULLS LAST
+       LIMIT $${params.length - 1} OFFSET $${params.length}`, params)).rows;
+    const hasMore = rows.length > limit;
+    const admin_base = shopifyAdminOrderBase((await getConnector('shopify'))?.config?.store_domain);
+    res.json({ hasMore, offset, limit, rows: rows.slice(0, limit), admin_base });
+  } catch (e) { send500(res, e, 502); }
+});
+
 // Refresh the consistency check's data: page Shopify for the orders it CURRENTLY considers open
 // (not fulfilled) since a date — status:any so archived ones are included — and upsert them (fresh
 // address + status). Then any order our cache still marks open that Shopify no longer returns has
