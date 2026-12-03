@@ -31,6 +31,10 @@ tr:last-child td{border-bottom:none}
 /* wide inventory grid: compact columns that scroll horizontally when they exceed the width; SKU pinned */
 #fgTable{width:max-content}
 #fgTable th:first-child,#fgTable td:first-child{position:sticky;left:0;background:var(--card);z-index:2}
+#fgScroll{overflow-x:auto;padding-bottom:6px}
+#fgScroll::-webkit-scrollbar{height:10px}
+#fgScroll::-webkit-scrollbar-thumb{background:rgba(16,17,20,.28);border-radius:5px}
+#fgScroll::-webkit-scrollbar-track{background:rgba(16,17,20,.06);border-radius:5px}
 input,textarea,select{width:100%;border:1px solid var(--line);border-radius:8px;padding:9px 11px;font:inherit;background:#fff;color:var(--ink)}
 label{font-size:12px;font-weight:600;color:var(--muted);display:block;margin:10px 0 4px}
 .btn{background:var(--accent);color:#fff;border:none;border-radius:8px;padding:9px 16px;font-weight:600;cursor:pointer;font-size:13px;margin-top:12px}
@@ -821,7 +825,7 @@ footer{color:rgba(16,17,20,.45)}
       <span class="updating-pill" id="fgUpdating" style="margin-left:8px"><div class="spin"></div>Updating…</span>
     </h2>
     <input class="search" id="fgSearch" placeholder="Search SKU or description…">
-    <div style="overflow-x:auto"><table id="fgTable"><thead id="fgHead"></thead><tbody></tbody></table></div>
+    <div id="fgScroll" style="overflow-x:auto"><table id="fgTable"><thead id="fgHead"></thead><tbody></tbody></table></div>
     <div class="note" id="fgNote" style="margin-top:8px"></div>
   </div>
 
