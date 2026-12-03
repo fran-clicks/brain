@@ -2603,6 +2603,10 @@ async function shipbobPaged(cfg, startPath, maxPages = 80) {
   }
   return out;
 }
+// ShipBob sometimes lists a product under a different SKU than the one we sell (and take sales) under,
+// which breaks the forecast (it matches sales to the wrong/zero stock). Map those to our sales SKU.
+const STOCK_SKU_ALIASES = { 'CP-1000': 'CP-0004' }; // Power Keyboard: ShipBob SKU → our sales SKU
+const canonStockSku = s => { const k = String(s || '').trim(); return STOCK_SKU_ALIASES[k] || STOCK_SKU_ALIASES[k.toUpperCase()] || k; };
 let shipbobSyncRunning = false;
 async function syncShipbob() {
   if (shipbobSyncRunning) return { skipped: true };
@@ -2616,7 +2620,7 @@ async function syncShipbob() {
     const items = await shipbobPaged(cfg, `/${SHIPBOB_VER}/inventory-level/locations?PageSize=250`);
     const bySku = {};
     for (const it of items) {
-      const sku = String(it.sku || '').trim();
+      const sku = canonStockSku(it.sku); // normalise ShipBob SKU → our sales SKU (e.g. CP-1000 → CP-0004)
       if (!sku || !/[A-Za-z]/.test(sku)) continue; // skip blank and all-numeric (barcode) SKUs
       const locs = Array.isArray(it.locations) ? it.locations : [];
       const sum = k => locs.reduce((n, l) => n + (l[k] || 0), 0);
