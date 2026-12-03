@@ -28,8 +28,8 @@ table{width:100%;border-collapse:collapse;font-size:13px}
 th{text-align:left;color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em;padding:8px;border-bottom:1px solid var(--line)}
 td{padding:8px;border-bottom:1px solid var(--line);vertical-align:top}
 tr:last-child td{border-bottom:none}
-/* wide inventory grid: size to content so every column is reachable by horizontal scroll; keep SKU pinned */
-#fgTable{width:max-content;min-width:100%}
+/* wide inventory grid: compact columns that scroll horizontally when they exceed the width; SKU pinned */
+#fgTable{width:max-content}
 #fgTable th:first-child,#fgTable td:first-child{position:sticky;left:0;background:var(--card);z-index:2}
 input,textarea,select{width:100%;border:1px solid var(--line);border-radius:8px;padding:9px 11px;font:inherit;background:#fff;color:var(--ink)}
 label{font-size:12px;font-weight:600;color:var(--muted);display:block;margin:10px 0 4px}
