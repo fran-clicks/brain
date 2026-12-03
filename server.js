@@ -3383,8 +3383,17 @@ app.get('/api/fulfillment/grid', async (_req, res) => {
     x.loc.shipbob = (r.by_fc || []).filter(f => (f.fulfillable_quantity ?? 0) > 0).map(f => ({ name: f.name, qty: f.fulfillable_quantity }));
   });
   fl.rows.forEach(r => {
-    const x = ensure(r.sku); x.name = x.name || r.description || ''; x.vals.floship = r.qty || 0;
-    x.loc.floship = (r.by_wh || []).filter(w => (w.qty ?? 0) > 0).map(w => ({ name: String(w.warehouse_name || '').replace('Floship ', ''), qty: w.qty }));
+    const x = ensure(r.sku); x.name = x.name || r.description || '';
+    // split Floship into EU vs HK by warehouse name (anything not EU falls to HK so no stock is lost)
+    let eu = 0, hk = 0; const locEu = [], locHk = [];
+    (r.by_wh || []).forEach(w => {
+      const nm = String(w.warehouse_name || ''), qty = w.qty || 0;
+      const label = nm.replace('Floship ', '');
+      if (/\bEU\b/i.test(nm)) { eu += qty; if (qty > 0) locEu.push({ name: label, qty }); }
+      else { hk += qty; if (qty > 0) locHk.push({ name: label, qty }); }
+    });
+    x.vals.floship_eu = eu; x.vals.floship_hk = hk;
+    x.loc.floship_eu = locEu; x.loc.floship_hk = locHk;
   });
   const manualSources = {}; // key -> label
   man.rows.forEach(r => {
@@ -3395,7 +3404,8 @@ app.get('/api/fulfillment/grid', async (_req, res) => {
   });
   const sources = [
     { key: 'shipbob', label: 'ShipBob', color: '#059669', api: true },
-    { key: 'floship', label: 'Floship', color: '#2563eb', api: true },
+    { key: 'floship_eu', label: 'Floship EU', color: '#2563eb', api: true },
+    { key: 'floship_hk', label: 'Floship HK', color: '#1d4ed8', api: true },
     ...Object.entries(manualSources).map(([key, label], i) =>
       ({ key, label, color: GRID_PALETTE[i % GRID_PALETTE.length], api: false }))
   ];
@@ -3413,7 +3423,11 @@ app.get('/api/fulfillment/grid', async (_req, res) => {
   }
   // order columns to match the imported sheet's layout (ShipBob→'shipbob', Floship→'floship', others by label);
   // anything not in the sheet falls to the end
-  const ordOf = s => srcOrdMap[s.api ? s.key : s.label] ?? (900 + sources.indexOf(s));
+  const ordOf = s => {
+    // keep the two Floship columns where the old single 'floship' column sat (EU then HK)
+    if (s.api && s.key.startsWith('floship_')) return (srcOrdMap['floship'] ?? 1) + (s.key === 'floship_hk' ? 0.1 : 0);
+    return srcOrdMap[s.api ? s.key : s.label] ?? (900 + sources.indexOf(s));
+  };
   sources.sort((a, b) => ordOf(a) - ordOf(b));
   const rows = Object.values(bySku).map(x => { x.total = sources.reduce((s, src) => s + (x.vals[src.key] || 0), 0); return x; })
     .sort((a, b) => (skuOrdMap[a.sku] ?? 1e9) - (skuOrdMap[b.sku] ?? 1e9) || b.total - a.total || a.sku.localeCompare(b.sku));
