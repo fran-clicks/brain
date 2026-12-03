@@ -246,7 +246,7 @@ function renderFgTable() {
     return num + detail;
   };
   document.querySelector('#fgTable tbody').innerHTML = rows.length ? rows.map(r =>
-    `<tr><td>${r.sku ? `<span class="tag src">${esc(r.sku)}</span>` : '—'}</td><td>${esc(r.name || '')}</td>${srcs.map(s =>
+    `<tr><td style="white-space:nowrap">${r.sku ? `<span class="tag src">${esc(r.sku)}</span>` : '—'}</td><td>${esc(r.name || '')}</td>${srcs.map(s =>
       `<td style="text-align:center;vertical-align:top">${cell(r, s)}</td>`).join('')}<td style="text-align:center;font-weight:700;vertical-align:top">${(r.total || 0).toLocaleString()}</td></tr>`
   ).join('') : `<tr><td colspan="${srcs.length + 3}" class="empty">No matches</td></tr>`;
 }
