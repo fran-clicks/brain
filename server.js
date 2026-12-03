@@ -3385,13 +3385,14 @@ app.get('/api/fulfillment/grid', async (_req, res) => {
   fl.rows.forEach(r => {
     const x = ensure(r.sku); x.name = x.name || r.description || '';
     // split Floship into EU vs HK by warehouse name (anything not EU falls to HK so no stock is lost).
-    // no per-warehouse detail — the column IS the warehouse, so the breakdown would just be redundant.
-    let eu = 0, hk = 0;
+    let eu = 0, hk = 0; const euLoc = [], hkLoc = [];
     (r.by_wh || []).forEach(w => {
       const nm = String(w.warehouse_name || ''), qty = w.qty || 0;
-      if (/\bEU\b/i.test(nm)) eu += qty; else hk += qty;
+      if (/\bEU\b/i.test(nm)) { eu += qty; if (qty > 0) euLoc.push({ name: nm, qty }); }
+      else { hk += qty; if (qty > 0) hkLoc.push({ name: nm, qty }); }
     });
     x.vals.floship_eu = eu; x.vals.floship_hk = hk;
+    x.loc.floship_eu = euLoc; x.loc.floship_hk = hkLoc;
   });
   const manualSources = {}; // key -> label
   man.rows.forEach(r => {
