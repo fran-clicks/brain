@@ -331,17 +331,20 @@ function gigsRow(r) {
   const matchHtml = tier
     ? `<span style="background:${tier === 'email' ? 'rgba(5,150,105,.14)' : 'rgba(180,83,9,.16)'};color:${tier === 'email' ? 'var(--green)' : '#b45309'};font-size:11px;font-weight:700;padding:1px 7px;border-radius:5px">${tier === 'email' ? 'matched' : 'name only'}</span> ` + nums.map(n => `<a href="#" onclick="gigsOpenOrder('${esc(String(n)).replace(/'/g,'&#39;')}');return false" style="font-size:12px">${esc(String(n))}</a>`).join(', ')
     : '<span style="color:var(--muted);font-size:12px">no CT order</span>';
+  const subN = r.sub_count || 0;
+  // SIM status chip: the representative subscription's status, falling back to the customer's account status
+  const chip = gigsStatusChip(r.sub_status || r.status);
+  const simLine = subN
+    ? `ICCID ${r.iccid ? `<span style="font-family:monospace;color:var(--ink)">${esc(r.iccid)}</span>` : '—'}${r.sim_type ? ' · ' + esc(r.sim_type) : ''} · ${esc(r.plan_name || 'no plan')}${r.coverage ? ' · ' + esc(r.coverage) : ''}${subN > 1 ? ` · <b>${subN} SIMs</b>` : ''}`
+    : '<span style="color:#b45309">no SIM activated yet</span>';
   return `<div class="gg-row" style="border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-bottom:8px">
     <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-      ${gigsStatusChip(r.status)}
+      ${chip}
       <b style="min-width:150px">${r.full_name ? esc(r.full_name) : '<span style="font-weight:400;color:var(--muted)">no name</span>'}</b>
       <span style="flex:1;min-width:160px">${r.email ? `<a href="mailto:${esc(r.email)}">${esc(r.email)}</a>` : '<span style="color:var(--muted)">no email</span>'}</span>
       <span style="font-size:13px">${r.phone ? esc(r.phone) : ''}</span>
     </div>
-    <div style="font-size:12px;color:var(--muted);margin-top:5px">
-      ICCID ${r.iccid ? `<span style="font-family:monospace;color:var(--ink)">${esc(r.iccid)}</span>` : '—'}
-      ${r.sim_type ? ' · ' + esc(r.sim_type) : ''} · ${esc(r.plan_name || 'no plan')}${r.coverage ? ' · ' + esc(r.coverage) : ''}
-    </div>
+    <div style="font-size:12px;color:var(--muted);margin-top:5px">${simLine}</div>
     <div style="margin-top:6px">${matchHtml}</div>
   </div>`;
 }
@@ -360,7 +363,7 @@ async function gigsSync() {
   try {
     const r = await api('/api/gigs/sync', { method: 'POST', body: '{}' });
     if (r.configured === false) note.textContent = '⚠️ Gigs isn’t connected — add it on the ＋ (Connectors) page first.';
-    else note.textContent = `📶 Synced ${r.upserts || 0} subscriptions${r.stoppedEarly ? ' (more pending — run again)' : ''}${r.error ? ' · ⚠️ ' + r.error : ''}`;
+    else note.textContent = `📶 Synced ${r.upserts || 0} subscriptions · ${r.users || 0} customers${r.stoppedEarly ? ' (more pending — run again)' : ''}${r.error ? ' · ⚠️ ' + r.error : ''}`;
     gigsReload();
   } catch (e) { note.textContent = '⚠️ ' + e.message; }
   finally { btn.disabled = false; }

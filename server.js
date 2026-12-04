@@ -3315,6 +3315,23 @@ async function ensureGigsTable() {
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_gigs_email ON gigs_subscriptions (lower(email))`).catch(() => {});
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_gigs_name ON gigs_subscriptions (lower(full_name))`).catch(() => {});
   await pool.query(`CREATE INDEX IF NOT EXISTS idx_gigs_iccid ON gigs_subscriptions (iccid)`).catch(() => {});
+  // the full customer list — includes users who registered/bought but haven't activated a subscription yet
+  await pool.query(`CREATE TABLE IF NOT EXISTS gigs_users (
+    user_id TEXT PRIMARY KEY, email TEXT, full_name TEXT, birthday TEXT, status TEXT,
+    gigs_created_at TIMESTAMPTZ, raw JSONB, synced_at TIMESTAMPTZ DEFAULT now())`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_gigs_u_email ON gigs_users (lower(email))`).catch(() => {});
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_gigs_u_name ON gigs_users (lower(full_name))`).catch(() => {});
+}
+function normalizeGigsUser(u) {
+  return { user_id: u.id, email: (u.email || '').trim(), full_name: (u.fullName || '').trim(),
+    birthday: u.birthday || '', status: u.status || '', gigs_created_at: u.createdAt || null, raw: u };
+}
+async function upsertGigsUser(n) {
+  await pool.query(
+    `INSERT INTO gigs_users (user_id,email,full_name,birthday,status,gigs_created_at,raw,synced_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,now())
+     ON CONFLICT (user_id) DO UPDATE SET email=$2,full_name=$3,birthday=$4,status=$5,gigs_created_at=$6,raw=$7,synced_at=now()`,
+    [n.user_id, n.email, n.full_name, n.birthday, n.status, n.gigs_created_at, JSON.stringify(n.raw)]);
 }
 // pull the fields we care about out of a subscription object (user/phone/sim/plan are all nested on it)
 function normalizeGigsSub(s) {
@@ -3345,12 +3362,7 @@ let gigsSyncRunning = false;
 const GIGS_STATUSES = 'active,ended,pending,restricted,initiated';
 // Page through every subscription in the project and upsert it. Resumes from a stored cursor so a long run
 // (or a deadline cut-off) can continue next time. deadline (epoch ms) lets the nightly job bail gracefully.
-async function syncGigs(deadline) {
-  const cfg = await gigsConfig();
-  if (!cfg) return { configured: false };
-  if (gigsSyncRunning) return { skipped: true };
-  gigsSyncRunning = true;
-  await ensureGigsTable();
+async function syncGigsSubs(cfg, deadline) {
   let upserts = 0, pages = 0, lastError = null, stoppedEarly = false;
   const st = (await pool.query(`SELECT v FROM sync_state WHERE k='gigs_sync'`)).rows[0]?.v || {};
   let after = st.done === false ? (st.cursor || '') : ''; // resume mid-pass, else start fresh
@@ -3369,9 +3381,48 @@ async function syncGigs(deadline) {
         [JSON.stringify({ cursor: after || null, done, last_run: new Date().toISOString(), upserts })]).catch(() => {});
       if (pages >= 500) { stoppedEarly = true; break; } // hard safety cap
     }
-  } catch (e) { lastError = String(e.message); console.error('gigs sync:', lastError); }
-  finally { gigsSyncRunning = false; }
-  return { upserts, pages, stoppedEarly, error: lastError };
+  } catch (e) { lastError = String(e.message); console.error('gigs subs sync:', lastError); }
+  return { upserts, stoppedEarly, error: lastError };
+}
+// same pattern for the user list (so customers without a subscription are captured too)
+async function syncGigsUsers(cfg, deadline) {
+  let upserts = 0, pages = 0, lastError = null, stoppedEarly = false;
+  const st = (await pool.query(`SELECT v FROM sync_state WHERE k='gigs_users_sync'`)).rows[0]?.v || {};
+  let after = st.done === false ? (st.cursor || '') : '';
+  try {
+    let done = false;
+    while (!done) {
+      if (deadline && Date.now() > deadline) { stoppedEarly = true; break; }
+      const qs = `?limit=200` + (after ? `&after=${encodeURIComponent(after)}` : '');
+      const body = await gigsGet(cfg, `/users${qs}`);
+      const items = body.items || [];
+      for (const u of items) { await upsertGigsUser(normalizeGigsUser(u)); upserts++; }
+      pages++;
+      after = body.moreItemsAfter || '';
+      if (!after) { done = true; }
+      await pool.query(`INSERT INTO sync_state (k,v) VALUES ('gigs_users_sync',$1) ON CONFLICT (k) DO UPDATE SET v=$1`,
+        [JSON.stringify({ cursor: after || null, done, last_run: new Date().toISOString(), upserts })]).catch(() => {});
+      if (pages >= 500) { stoppedEarly = true; break; }
+    }
+  } catch (e) { lastError = String(e.message); console.error('gigs users sync:', lastError); }
+  return { upserts, stoppedEarly, error: lastError };
+}
+// sync subscriptions first, then users (sharing the deadline), under one run-guard
+async function syncGigs(deadline) {
+  const cfg = await gigsConfig();
+  if (!cfg) return { configured: false };
+  if (gigsSyncRunning) return { skipped: true };
+  gigsSyncRunning = true;
+  await ensureGigsTable();
+  try {
+    const subs = await syncGigsSubs(cfg, deadline);
+    const users = await syncGigsUsers(cfg, deadline);
+    return {
+      upserts: subs.upserts, users: users.upserts,
+      stoppedEarly: subs.stoppedEarly || users.stoppedEarly,
+      error: subs.error || users.error || null
+    };
+  } finally { gigsSyncRunning = false; }
 }
 // read-only probe: fetch a couple of records and report the shape WITHOUT storing anything.
 // Lets you validate connectivity/credentials on Render before turning on the real sync.
@@ -3400,49 +3451,61 @@ app.get('/api/gigs/list', async (req, res) => {
   const filter = String(req.query.filter || 'all'); // all | matched | unmatched
   const limit = Math.min(Math.max(parseInt(req.query.limit) || 25, 1), 100);
   const offset = Math.max(parseInt(req.query.offset) || 0, 0);
-  const params = [];
-  const conds = [];
-  if (q) { params.push(`%${q}%`); conds.push(`(gs.email ILIKE $${params.length} OR gs.full_name ILIKE $${params.length} OR gs.phone ILIKE $${params.length} OR gs.iccid ILIKE $${params.length})`); }
-  // match against Communicator orders: email first, then name (only when email didn't already match)
-  const matchJoin = `LEFT JOIN LATERAL (
-      SELECT array_agg(DISTINCT oc.order_number) FILTER (WHERE gs.email<>'' AND lower(oc.email)=lower(gs.email)) email_nums,
-             array_agg(DISTINCT oc.order_number) FILTER (WHERE NOT (gs.email<>'' AND lower(oc.email)=lower(gs.email))
-                                                           AND gs.full_name<>'' AND lower(oc.ship_address->>'name')=lower(gs.full_name)) name_nums
+  // the customer universe = every Gigs user, plus any subscription-only user_id not in the users table.
+  // one row per customer so people who registered but never activated a SIM still appear (and get counted).
+  const CUSTOMERS_CTE = `customers AS (
+      SELECT gu.user_id, gu.email, gu.full_name, gu.status, gu.gigs_created_at FROM gigs_users gu
+      UNION ALL
+      SELECT DISTINCT ON (gs.user_id) gs.user_id, gs.email, gs.full_name, NULL::text, NULL::timestamptz
+      FROM gigs_subscriptions gs
+      WHERE gs.user_id <> '' AND NOT EXISTS (SELECT 1 FROM gigs_users gu WHERE gu.user_id = gs.user_id)
+      ORDER BY gs.user_id
+    )`;
+  // representative SIM = the customer's active sub if any, else their most-recently-activated one
+  const PICK = o => `(array_agg(gs.${o} ORDER BY (gs.status='active') DESC, gs.activated_at DESC NULLS LAST))[1]`;
+  const SUB_JOIN = `LEFT JOIN LATERAL (
+      SELECT count(*)::int sub_count, ${PICK('phone')} phone, ${PICK('iccid')} iccid, ${PICK('sim_type')} sim_type,
+             ${PICK('plan_name')} plan_name, ${PICK('plan_price')} plan_price, ${PICK('plan_currency')} plan_currency,
+             ${PICK('coverage')} coverage, ${PICK('status')} sub_status, ${PICK('activated_at')} activated_at
+      FROM gigs_subscriptions gs WHERE gs.user_id = c.user_id
+    ) s ON true`;
+  const MATCH_JOIN = `LEFT JOIN LATERAL (
+      SELECT array_agg(DISTINCT oc.order_number) FILTER (WHERE c.email<>'' AND lower(oc.email)=lower(c.email)) email_nums,
+             array_agg(DISTINCT oc.order_number) FILTER (WHERE NOT (c.email<>'' AND lower(oc.email)=lower(c.email))
+                                                           AND c.full_name<>'' AND lower(oc.ship_address->>'name')=lower(c.full_name)) name_nums
       FROM orders_cache oc
       WHERE oc.is_communicator AND (
-        (gs.email<>'' AND lower(oc.email)=lower(gs.email)) OR
-        (gs.full_name<>'' AND lower(oc.ship_address->>'name')=lower(gs.full_name)))
+        (c.email<>'' AND lower(oc.email)=lower(c.email)) OR
+        (c.full_name<>'' AND lower(oc.ship_address->>'name')=lower(c.full_name)))
     ) m ON true`;
+  const params = [];
+  const conds = [];
+  if (q) { params.push(`%${q}%`); conds.push(`(c.email ILIKE $${params.length} OR c.full_name ILIKE $${params.length}
+      OR EXISTS (SELECT 1 FROM gigs_subscriptions gx WHERE gx.user_id=c.user_id AND (gx.phone ILIKE $${params.length} OR gx.iccid ILIKE $${params.length})))`); }
   if (filter === 'matched') conds.push(`(m.email_nums IS NOT NULL OR m.name_nums IS NOT NULL)`);
   else if (filter === 'unmatched') conds.push(`(m.email_nums IS NULL AND m.name_nums IS NULL)`);
   const where = conds.length ? 'WHERE ' + conds.join(' AND ') : '';
   params.push(limit + 1, offset);
   try {
     const rows = (await pool.query(
-      `SELECT gs.sub_id, gs.email, gs.full_name, gs.phone, gs.iccid, gs.sim_status, gs.sim_type,
-              gs.plan_name, gs.plan_price, gs.plan_currency, gs.coverage, gs.status,
-              gs.activated_at, gs.ended_at, gs.gigs_created_at,
+      `WITH ${CUSTOMERS_CTE}
+       SELECT c.user_id, c.email, c.full_name, c.status, c.gigs_created_at,
+              s.sub_count, s.phone, s.iccid, s.sim_type, s.plan_name, s.plan_price, s.plan_currency, s.coverage, s.sub_status, s.activated_at,
               m.email_nums, m.name_nums
-       FROM gigs_subscriptions gs ${matchJoin} ${where}
-       ORDER BY gs.gigs_created_at DESC NULLS LAST
+       FROM customers c ${SUB_JOIN} ${MATCH_JOIN} ${where}
+       ORDER BY c.gigs_created_at DESC NULLS LAST
        LIMIT $${params.length - 1} OFFSET $${params.length}`, params)).rows;
     const hasMore = rows.length > limit;
     const admin_base = shopifyAdminOrderBase((await getConnector('shopify'))?.config?.store_domain);
-    // full-table rollup: subs, distinct customers, and how many customers do / don't match a Communicator order.
-    // a customer = one Gigs user (by user_id, falling back to email); matched = any of their subs hits an order.
+    // full-table rollup over the same customer universe
     const counts = (await pool.query(`
-      WITH g AS (
-        SELECT coalesce(nullif(gs.user_id,''), lower(gs.email)) cust,
-               EXISTS (SELECT 1 FROM orders_cache oc WHERE oc.is_communicator AND (
-                 (gs.email<>'' AND lower(oc.email)=lower(gs.email)) OR
-                 (gs.full_name<>'' AND lower(oc.ship_address->>'name')=lower(gs.full_name)))) matched
-        FROM gigs_subscriptions gs
-      )
-      SELECT count(*)::int subs,
-             count(*) FILTER (WHERE status='active')::int active,
-             (SELECT count(DISTINCT cust) FROM g)::int customers,
-             (SELECT count(DISTINCT cust) FROM g WHERE matched)::int matched_customers
-      FROM gigs_subscriptions`)).rows[0];
+      WITH ${CUSTOMERS_CTE}
+      SELECT (SELECT count(*) FROM gigs_subscriptions)::int subs,
+             (SELECT count(*) FROM gigs_subscriptions WHERE status='active')::int active,
+             (SELECT count(*) FROM customers)::int customers,
+             (SELECT count(*) FROM customers c WHERE EXISTS (SELECT 1 FROM orders_cache oc WHERE oc.is_communicator AND (
+                 (c.email<>'' AND lower(oc.email)=lower(c.email)) OR
+                 (c.full_name<>'' AND lower(oc.ship_address->>'name')=lower(c.full_name)))))::int matched_customers`)).rows[0];
     counts.total = counts.subs; // back-compat
     counts.unmatched_customers = Math.max(0, (counts.customers || 0) - (counts.matched_customers || 0));
     const sync = (await pool.query(`SELECT v FROM sync_state WHERE k='gigs_sync'`)).rows[0]?.v || null;
@@ -4136,7 +4199,10 @@ app.get('/api/communicator/orders', async (req, res) => {
     params.push(`%${q}%`);
     where += ` AND (oc.order_number ILIKE $1 OR oc.email ILIKE $1 OR oc.ship_address->>'name' ILIKE $1
       OR fo.fsid ILIKE $1 OR so.shipment_id ILIKE $1 OR so.sb_order_id ILIKE $1
-      OR EXISTS (SELECT 1 FROM device_imeis di WHERE di.imei ILIKE $1 AND ${IMEI_MATCH}))`;
+      OR EXISTS (SELECT 1 FROM device_imeis di WHERE di.imei ILIKE $1 AND ${IMEI_MATCH})
+      OR EXISTS (SELECT 1 FROM gigs_subscriptions gs WHERE (gs.iccid ILIKE $1 OR gs.phone ILIKE $1)
+          AND ((oc.email<>'' AND lower(gs.email)=lower(oc.email))
+            OR (gs.full_name<>'' AND lower(gs.full_name)=lower(oc.ship_address->>'name')))))`;
   }
   params.push(limit + 1, offset);
   try {
@@ -5350,7 +5416,7 @@ function fmtGigsSync(r) {
   const label = '📶 Gigs SIM sync';
   if (!r) return `*${label}*\n_didn't run_`;
   if (r.error) return `*${label}*\n⚠️ failed to run — ${r.error}`;
-  return `*${label}*\n${r.upserts || 0} subscriptions synced` + (r.stoppedEarly ? ' · more pending (continues next run)' : '');
+  return `*${label}*\n${r.upserts || 0} subscriptions · ${r.users || 0} customers synced` + (r.stoppedEarly ? ' · more pending (continues next run)' : '');
 }
 async function buildDailyReport(idSync) {
   await refreshForReport();

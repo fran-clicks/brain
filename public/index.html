@@ -651,7 +651,7 @@ footer{color:rgba(16,17,20,.45)}
       <button class="btn" id="coBackfillBtn" onclick="coBackfillEmails()" style="margin:0;padding:6px 14px" title="Fill customer emails on older orders (one-time)">✉️ Backfill emails</button>
     </span>
   </div>
-  <input class="search" id="coSearch" placeholder="Search name, email, CT number or shipment ID…" style="margin-top:12px">
+  <input class="search" id="coSearch" placeholder="Search name, email, CT number, shipment ID, IMEI, SIM ICCID or phone…" style="margin-top:12px">
   <div id="coList" style="margin-top:10px"></div>
   <div style="text-align:center;margin-top:12px">
     <button class="btn" id="coMoreBtn" onclick="coLoadMore()" style="display:none;padding:7px 18px">Load more</button>
@@ -664,7 +664,7 @@ footer{color:rgba(16,17,20,.45)}
   <div class="synchead">
     <div>
       <div style="font-size:22px;font-weight:800;letter-spacing:-.01em">📶 Gigs SIMs</div>
-      <div style="color:var(--muted);font-size:13px;margin-top:2px">Every Gigs subscription (SIM, phone, plan, status), matched to Communicator orders by email — name as fallback. Search by email, name, phone or ICCID. <span class="updating-pill" id="ggUpdating"><div class="spin"></div>Loading…</span></div>
+      <div style="color:var(--muted);font-size:13px;margin-top:2px">Every Gigs customer and their SIM (phone, plan, status), matched to Communicator orders by email — name as fallback. Customers with no SIM activated show too. Search by email, name, phone or ICCID. <span class="updating-pill" id="ggUpdating"><div class="spin"></div>Loading…</span></div>
     </div>
     <span id="ggAdminBar" style="display:none">
       <button class="btn" id="ggSyncBtn" onclick="gigsSync()" style="margin:0;padding:6px 14px" title="Pull the latest subscriptions from Gigs">🔄 Sync from Gigs</button>
