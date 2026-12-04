@@ -1982,6 +1982,20 @@ async function syncShopifyProducts() {
   return { upserts, error: lastError };
 }
 
+// today's full per-product unit breakdown (every product, not just the report's top 3)
+app.get('/api/sales/today-products', async (req, res) => {
+  if (!(await isAdminReq(req))) return res.status(403).json({ error: 'admins only' });
+  const DAY = `(created_at AT TIME ZONE 'Europe/London')::date`, TODAY = `(now() AT TIME ZONE 'Europe/London')::date`;
+  try {
+    const rows = (await pool.query(
+      `SELECT it->>'title' title, sum((it->>'qty')::int)::int units, count(DISTINCT shopify_id)::int orders
+       FROM orders_cache, LATERAL jsonb_array_elements(items) it
+       WHERE cancelled_at IS NULL AND ${DAY} = ${TODAY}
+       GROUP BY 1 ORDER BY 2 DESC`)).rows;
+    const total_units = rows.reduce((t, r) => t + r.units, 0);
+    res.json({ total_units, product_count: rows.length, products: rows });
+  } catch (e) { send500(res, e, 502); }
+});
 // search cached Shopify products (by title / variant / sku) — used to find the Clicks Care products
 app.get('/api/shopify/product-search', async (req, res) => {
   if (!(await isAdminReq(req))) return res.status(403).json({ error: 'admins only' });
