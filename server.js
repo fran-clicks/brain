@@ -5519,20 +5519,40 @@ async function buildDailyReport(idSync) {
     WHERE cancelled_at IS NULL AND ${DAY} = ${TODAY} AND it->>'title' ILIKE '%clicks care%'
     GROUP BY 1, 2 ORDER BY 3 DESC`)).rows;
   const commCare = commCareRows.reduce((t, r) => t + r.u, 0);
-  // "Clicks Care Coverage for Communicator (CAD)" + "2 Years…" → "Communicator (CAD) 2yr"
-  const careLabel = (title, variant) => {
-    let s = String(title || '').replace(/^\s*clicks care coverage for\s*/i, '').trim();
-    const m = /(\d)\s*year/i.exec(variant || '');
-    if (m) s += ` ${m[1]}yr`;
-    return s || 'Clicks Care';
-  };
-  const commCareBreak = commCareRows.length
-    ? ' (' + commCareRows.map(r => `${r.u}× ${slackEsc(careLabel(r.title, r.variant))}`).join(', ') + ')' : '';
+  // group Clicks Care by device (Communicator / Power Keyboard), with a region tally per device.
+  // "Clicks Care Coverage for Power Keyboard (CAD)" → device "Power Keyboard", region "CA".
+  const careByDevice = {};
+  for (const r of commCareRows) {
+    const base = String(r.title || '').replace(/^\s*clicks care coverage for\s*/i, '').trim();
+    const rm = /\(([^)]+)\)/.exec(base);
+    const region = rm ? (rm[1].toUpperCase() === 'CAD' ? 'CA' : rm[1].toUpperCase()) : '';
+    const device = base.replace(/\s*\([^)]*\)\s*/, '').trim() || 'Clicks Care';
+    const d = (careByDevice[device] ||= { units: 0, regions: {} });
+    d.units += r.u;
+    const rk = region || 'Intl';
+    d.regions[rk] = (d.regions[rk] || 0) + r.u;
+  }
+  // Power Keyboard devices sold today (for the care attach rate) — exclude the care product itself
+  const pkUnits = (await pool.query(`SELECT coalesce(sum((it->>'qty')::int),0)::int u
+    FROM orders_cache, LATERAL jsonb_array_elements(items) it
+    WHERE cancelled_at IS NULL AND ${DAY} = ${TODAY}
+      AND it->>'title' ILIKE '%power keyboard%' AND it->>'title' NOT ILIKE '%care%'`)).rows[0]?.u || 0;
   // Shipping & Return Protection (Redo checkout add-on) sold today — reported as its own line
   const shipProt = (await pool.query(`SELECT coalesce(sum((it->>'qty')::int),0)::int u
     FROM orders_cache, LATERAL jsonb_array_elements(items) it
     WHERE cancelled_at IS NULL AND ${DAY} = ${TODAY} AND it->>'title' ILIKE '%return protection%'`)).rows[0]?.u || 0;
   const commUnits = commCol.reduce((t, r) => t + r.u, 0);
+  // build the Clicks Care text now that device unit counts are known (for attach %)
+  const careDeviceUnits = { 'Communicator': commUnits, 'Power Keyboard': pkUnits };
+  const careLines = Object.entries(careByDevice)
+    .sort((a, b) => b[1].units - a[1].units)
+    .map(([device, d]) => {
+      const regions = Object.entries(d.regions).sort((a, b) => b[1] - a[1]).map(([rk, n]) => `${n}× ${rk}`).join(', ');
+      const du = careDeviceUnits[device];
+      const attach = du > 0 ? ` · ${Math.round(d.units / du * 100)}% attach` : '';
+      return `• ${d.units} ${slackEsc(device)} (${regions})${attach}`;
+    });
+  const commCareText = commCare ? `${commCare}\n${careLines.join('\n')}` : '0';
   const commColText = commCol.length ? commCol.map(r => `${slackEsc(r.colour || '—')} ×${r.u}`).join(' · ') : '_none today_';
   const commLayText = commLay.length ? commLay.map(r => `${slackEsc(r.layout || '—')} ×${r.u}`).join(' · ') : '_none today_';
   // Group accessories one line each, with their colour variants listed next to the name.
@@ -5550,7 +5570,6 @@ async function buildDailyReport(idSync) {
       return `• *${name}* _(${total})_ — ${detail}`;
     });
   const commAccText = accLines.length ? accLines.join('\n') : '_none today_';
-  const commAttach = commUnits > 0 ? Math.round(commCare / commUnits * 100) : 0;
 
   const g = (await pool.query(`SELECT
       count(*) FILTER (WHERE (created_datetime AT TIME ZONE 'Europe/London')::date = ${TODAY} AND coalesce(spam,false)=false) new_today,
@@ -5722,10 +5741,8 @@ async function buildDailyReport(idSync) {
     { type: 'section', text: { type: 'mrkdwn', text: `*📅 Yesterday (full day):* ${s.o1 || 0} orders · ${money(+s.r1, cur)}` } },
     { type: 'section', text: { type: 'mrkdwn', text: `*📆 Week-to-date:* ${money(+wm.wtd, cur)}   ·   *Month-to-date:* ${money(+wm.mtd, cur)}` } },
     { type: 'section', text: { type: 'mrkdwn', text: `*🏆 Top sellers today:* ${topProdText}` } },
-    { type: 'section', fields: [
-      { type: 'mrkdwn', text: `*🛡️ Clicks Care*\n${commCare}${commCareBreak}` },
-      { type: 'mrkdwn', text: `*🚚 Shipping & Return Protection*\n${shipProt}` }
-    ] },
+    { type: 'section', text: { type: 'mrkdwn', text: `*🛡️ Clicks Care:* ${commCareText}` } },
+    { type: 'section', text: { type: 'mrkdwn', text: `*🚚 Shipping & Return Protection:* ${shipProt}` } },
     { type: 'divider' },
     { type: 'context', elements: [{ type: 'mrkdwn', text: `*📟 Communicator* · _today so far: 00:00–${new Date().toLocaleTimeString('en-GB', { timeZone: REPORT_TZ, hour: '2-digit', minute: '2-digit' })} London (partial day)_` }] },
     { type: 'section', fields: [
