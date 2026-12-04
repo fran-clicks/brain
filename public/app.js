@@ -122,6 +122,10 @@ function coRow(o) {
   const tags = (o.order_tags || []).map(t => `<span style="background:rgba(16,17,20,.06);border-radius:5px;padding:1px 6px;font-size:11px;margin:0 3px 3px 0;display:inline-block">${esc(t)}</span>`).join('');
   const adminLink = coAdminBase ? `${coAdminBase}${o.shopify_id}` : '';
   const flDigits = String(o.fsid || '').replace(/\D/g, '');
+  const careWhere = o.care_here ? '' : (o.care_elsewhere ? ' (sep. order)' : null);
+  const careBadge = careWhere !== null
+    ? `<span title="Customer has Clicks Care coverage for their Communicator${o.care_here ? '' : ' — bought on a separate order'}" style="background:var(--green);color:#fff;font-size:11px;font-weight:700;padding:1px 7px;border-radius:5px">🛡 Clicks Care${careWhere}</span>`
+    : '';
   return `<div class="co-row" style="border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-bottom:8px">
     <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;cursor:pointer" onclick="coToggle('${key}')">
       <b style="min-width:130px">${esc(o.order_number || '')}</b>
@@ -129,6 +133,7 @@ function coRow(o) {
       <span style="color:var(--muted);font-size:12px;min-width:90px">${date}</span>
       <span style="font-size:12px">${o.country ? esc(o.country) + ' · ' : ''}${ff}</span>
       <span style="font-size:12px;color:var(--muted)">${threepl}</span>
+      ${careBadge}
       <span id="co-caret-${key}" style="color:var(--muted)">▾</span>
     </div>
     <div id="co-det-${key}" data-email="${esc(o.email || '')}" style="display:none;margin-top:10px;border-top:1px solid var(--line);padding-top:10px;font-size:13px">
@@ -144,6 +149,7 @@ function coRow(o) {
       <div style="margin-top:10px"><div style="color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em">IMEIs</div>${(o.imeis && o.imeis.length) ? o.imeis.map(esc).join('<br>') : '<span style="color:var(--muted)">none uploaded yet</span>'}</div>
       <div style="margin-top:10px"><div style="color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em">Gigs SIMs</div>${gigsSubsHtml(o.gigs)}</div>
       <div style="margin-top:10px"><div style="color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em">Gorgias tickets</div><div id="co-tix-${key}"><span style="color:var(--muted)">—</span></div></div>
+      <div style="margin-top:10px"><div style="color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em">Clicks Care (Communicator)</div>${o.care_here ? '<span style="color:var(--green);font-weight:600">🛡 Covered — on this order</span>' : (o.care_elsewhere ? '<span style="color:var(--green);font-weight:600">🛡 Covered — bought on a separate order</span>' : '<span style="color:var(--muted)">Not purchased</span>')}</div>
       <div style="margin-top:10px"><div style="color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em">Items</div>${items || '—'}</div>
       <div style="margin-top:10px"><div style="color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em">Other orders from this customer</div><div id="co-other-${key}"><span style="color:var(--muted)">—</span></div></div>
       ${tags ? `<div style="margin-top:10px"><div style="color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em">Tags</div>${tags}</div>` : ''}

@@ -4237,7 +4237,14 @@ app.get('/api/communicator/orders', async (req, res) => {
                   ORDER BY gs.activated_at DESC NULLS LAST), '[]'::jsonb)
                 FROM gigs_subscriptions gs
                 WHERE (oc.email<>'' AND lower(gs.email)=lower(oc.email))
-                   OR (gs.full_name<>'' AND lower(gs.full_name)=lower(oc.ship_address->>'name'))) gigs
+                   OR (gs.full_name<>'' AND lower(gs.full_name)=lower(oc.ship_address->>'name'))) gigs,
+              -- Clicks Care (communicator coverage): a line item titled "Clicks Care … Communicator" on THIS order…
+              EXISTS (SELECT 1 FROM jsonb_array_elements(oc.items) it
+                      WHERE it->>'title' ILIKE '%clicks care%' AND it->>'title' ILIKE '%communicator%') care_here,
+              -- …or on any OTHER order from the same customer email (coverage bought separately)
+              EXISTS (SELECT 1 FROM orders_cache o2 WHERE o2.email<>'' AND lower(o2.email)=lower(oc.email) AND o2.shopify_id<>oc.shopify_id
+                      AND EXISTS (SELECT 1 FROM jsonb_array_elements(o2.items) it
+                                  WHERE it->>'title' ILIKE '%clicks care%' AND it->>'title' ILIKE '%communicator%')) care_elsewhere
        FROM orders_cache oc
        LEFT JOIN floship_orders fo ON fo.order_ref = oc.order_number
        LEFT JOIN shipbob_orders so ON so.shopify_id = oc.shopify_id::text
