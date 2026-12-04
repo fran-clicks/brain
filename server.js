@@ -3428,8 +3428,23 @@ app.get('/api/gigs/list', async (req, res) => {
        LIMIT $${params.length - 1} OFFSET $${params.length}`, params)).rows;
     const hasMore = rows.length > limit;
     const admin_base = shopifyAdminOrderBase((await getConnector('shopify'))?.config?.store_domain);
-    const counts = (await pool.query(`SELECT count(*)::int total,
-        count(*) FILTER (WHERE status='active')::int active FROM gigs_subscriptions`)).rows[0];
+    // full-table rollup: subs, distinct customers, and how many customers do / don't match a Communicator order.
+    // a customer = one Gigs user (by user_id, falling back to email); matched = any of their subs hits an order.
+    const counts = (await pool.query(`
+      WITH g AS (
+        SELECT coalesce(nullif(gs.user_id,''), lower(gs.email)) cust,
+               EXISTS (SELECT 1 FROM orders_cache oc WHERE oc.is_communicator AND (
+                 (gs.email<>'' AND lower(oc.email)=lower(gs.email)) OR
+                 (gs.full_name<>'' AND lower(oc.ship_address->>'name')=lower(gs.full_name)))) matched
+        FROM gigs_subscriptions gs
+      )
+      SELECT count(*)::int subs,
+             count(*) FILTER (WHERE status='active')::int active,
+             (SELECT count(DISTINCT cust) FROM g)::int customers,
+             (SELECT count(DISTINCT cust) FROM g WHERE matched)::int matched_customers
+      FROM gigs_subscriptions`)).rows[0];
+    counts.total = counts.subs; // back-compat
+    counts.unmatched_customers = Math.max(0, (counts.customers || 0) - (counts.matched_customers || 0));
     const sync = (await pool.query(`SELECT v FROM sync_state WHERE k='gigs_sync'`)).rows[0]?.v || null;
     res.json({ configured: !!cfg, hasMore, offset, limit, rows: rows.slice(0, limit), admin_base, counts, sync });
   } catch (e) { send500(res, e, 502); }

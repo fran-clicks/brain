@@ -282,8 +282,16 @@ async function gigsFetch(reset) {
     if (!r.configured) {
       document.getElementById('ggCounts').innerHTML = '<span style="color:#b45309">⚠️ Gigs isn’t connected yet — add it on the ＋ (Connectors) page, then press “Sync from Gigs”.</span>';
     } else {
-      const sync = r.sync ? ` · last sync ${r.sync.last_run ? new Date(r.sync.last_run).toLocaleString('en-GB') : '—'}${r.sync.done === false ? ' (more pending)' : ''}` : '';
-      document.getElementById('ggCounts').textContent = `${(r.counts?.total ?? 0).toLocaleString()} subscriptions cached · ${(r.counts?.active ?? 0).toLocaleString()} active${sync}`;
+      const c = r.counts || {};
+      const stat = (label, val, color) => `<span style="display:inline-block;background:rgba(16,17,20,.05);border-radius:8px;padding:5px 10px;margin:0 6px 6px 0"><b style="font-size:15px${color ? ';color:' + color : ''}">${(val ?? 0).toLocaleString()}</b> <span style="color:var(--muted);font-size:12px">${label}</span></span>`;
+      const sync = r.sync ? `last sync ${r.sync.last_run ? new Date(r.sync.last_run).toLocaleString('en-GB') : '—'}${r.sync.done === false ? ' · more pending' : ''}` : 'not synced yet';
+      document.getElementById('ggCounts').innerHTML =
+        stat('customers', c.customers) +
+        stat('subscriptions', c.subs ?? c.total) +
+        stat('active subs', c.active, 'var(--green)') +
+        stat('matched to CT order', c.matched_customers, 'var(--green)') +
+        stat('unmatched (no CT order)', c.unmatched_customers, '#b45309') +
+        `<div style="color:var(--muted);font-size:12px;margin-top:2px">${sync}</div>`;
     }
     const list = document.getElementById('ggList');
     if (reset && !r.rows.length) {
