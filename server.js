@@ -5495,11 +5495,22 @@ async function buildDailyReport(idSync) {
     WHERE cancelled_at IS NULL AND ${DAY} = ${TODAY} AND it->>'product_id' IN (${accIn})
       AND it->>'title' NOT ILIKE '%founders edition%'
     GROUP BY 1, 2 ORDER BY 3 DESC`)).rows;
-  const commCare = (await pool.query(`
-    SELECT coalesce(sum((it->>'qty')::int),0)::int u
+  // Clicks Care sold today, broken down by product variant (device + region + tier)
+  const commCareRows = (await pool.query(`
+    SELECT it->>'title' title, it->>'variant' variant, sum((it->>'qty')::int)::int u
     FROM orders_cache, LATERAL jsonb_array_elements(items) it
-    WHERE cancelled_at IS NULL AND ${DAY} = ${TODAY}
-      AND (it->>'product_id' = '${CLICKS_CARE_PRODUCT_ID}' OR lower(it->>'sku') LIKE 'akko%')`)).rows[0]?.u || 0;
+    WHERE cancelled_at IS NULL AND ${DAY} = ${TODAY} AND it->>'title' ILIKE '%clicks care%'
+    GROUP BY 1, 2 ORDER BY 3 DESC`)).rows;
+  const commCare = commCareRows.reduce((t, r) => t + r.u, 0);
+  // "Clicks Care Coverage for Communicator (CAD)" + "2 Years…" → "Communicator (CAD) 2yr"
+  const careLabel = (title, variant) => {
+    let s = String(title || '').replace(/^\s*clicks care coverage for\s*/i, '').trim();
+    const m = /(\d)\s*year/i.exec(variant || '');
+    if (m) s += ` ${m[1]}yr`;
+    return s || 'Clicks Care';
+  };
+  const commCareBreak = commCareRows.length
+    ? ' (' + commCareRows.map(r => `${r.u}× ${slackEsc(careLabel(r.title, r.variant))}`).join(', ') + ')' : '';
   const commUnits = commCol.reduce((t, r) => t + r.u, 0);
   const commColText = commCol.length ? commCol.map(r => `${slackEsc(r.colour || '—')} ×${r.u}`).join(' · ') : '_none today_';
   const commLayText = commLay.length ? commLay.map(r => `${slackEsc(r.layout || '—')} ×${r.u}`).join(' · ') : '_none today_';
@@ -5694,7 +5705,7 @@ async function buildDailyReport(idSync) {
     { type: 'context', elements: [{ type: 'mrkdwn', text: `*📟 Communicator* · _today so far: 00:00–${new Date().toLocaleTimeString('en-GB', { timeZone: REPORT_TZ, hour: '2-digit', minute: '2-digit' })} London (partial day)_` }] },
     { type: 'section', fields: [
       { type: 'mrkdwn', text: `*📟 Devices sold*\n${commUnits}` },
-      { type: 'mrkdwn', text: `*🛡️ Clicks Care*\n${commCare}  _(${commAttach}% attach)_` }
+      { type: 'mrkdwn', text: `*🛡️ Clicks Care*\n${commCare}${commCareBreak}  _(${commAttach}% attach)_` }
     ] },
     { type: 'section', text: { type: 'mrkdwn', text: `*🎨 Devices by colour:* ${commColText}` } },
     { type: 'section', text: { type: 'mrkdwn', text: `*⌨️ Devices by model:* ${commLayText}` } },
