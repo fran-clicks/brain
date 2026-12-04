@@ -4227,6 +4227,23 @@ app.get('/api/communicator/tickets', async (req, res) => {
     res.json({ gorgias_domain: domain, tickets });
   } catch (e) { send500(res, e, 502); }
 });
+// the customer's OTHER orders (accessories etc.) by email — shown nested in a Communicator order's details
+app.get('/api/communicator/customer-orders', async (req, res) => {
+  if (!(await isAdminReq(req))) return res.status(403).json({ error: 'admins only' });
+  const email = String(req.query.email || '').trim().toLowerCase();
+  const exclude = String(req.query.exclude || '').trim(); // the Communicator order we're already viewing
+  if (!email) return res.json({ rows: [], admin_base: '' });
+  try {
+    const rows = (await pool.query(
+      `SELECT shopify_id, order_number, created_at, financial_status, fulfillment_status, cancelled_at,
+              currency, total_price, items, is_communicator
+       FROM orders_cache
+       WHERE lower(email) = $1 AND shopify_id::text <> $2
+       ORDER BY created_at DESC NULLS LAST LIMIT 25`, [email, exclude])).rows;
+    const admin_base = shopifyAdminOrderBase((await getConnector('shopify'))?.config?.store_domain);
+    res.json({ rows, admin_base });
+  } catch (e) { send500(res, e, 502); }
+});
 
 // Refresh the consistency check's data: page Shopify for the orders it CURRENTLY considers open
 // (not fulfilled) since a date — status:any so archived ones are included — and upsert them (fresh

@@ -145,6 +145,7 @@ function coRow(o) {
       <div style="margin-top:10px"><div style="color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em">Gigs SIMs</div>${gigsSubsHtml(o.gigs)}</div>
       <div style="margin-top:10px"><div style="color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em">Gorgias tickets</div><div id="co-tix-${key}"><span style="color:var(--muted)">—</span></div></div>
       <div style="margin-top:10px"><div style="color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em">Items</div>${items || '—'}</div>
+      <div style="margin-top:10px"><div style="color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em">Other orders from this customer</div><div id="co-other-${key}"><span style="color:var(--muted)">—</span></div></div>
       ${tags ? `<div style="margin-top:10px"><div style="color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em">Tags</div>${tags}</div>` : ''}
       <div style="margin-top:10px"><div style="color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em">Shopify metafields</div>${mfHtml(o.metafields)}</div>
       ${adminLink ? `<div style="margin-top:10px"><a href="${adminLink}" target="_blank" style="font-weight:600">Open in Shopify →</a></div>` : ''}
@@ -166,7 +167,25 @@ function coToggle(key) {
   const open = d.style.display === 'none';
   d.style.display = open ? 'block' : 'none';
   if (c) c.textContent = open ? '▴' : '▾';
-  if (open && d.dataset.email) coLoadTickets(key, d.dataset.email);
+  if (open && d.dataset.email) { coLoadTickets(key, d.dataset.email); coLoadOther(key, d.dataset.email); }
+}
+async function coLoadOther(key, email) {
+  const box = document.getElementById('co-other-' + key);
+  if (!box || box.dataset.loaded) return;
+  box.dataset.loaded = '1';
+  box.innerHTML = '<span style="color:var(--muted)">Loading…</span>';
+  try {
+    const r = await api(`/api/communicator/customer-orders?email=${encodeURIComponent(email)}&exclude=${encodeURIComponent(key)}`);
+    if (!r.rows || !r.rows.length) { box.innerHTML = '<span style="color:var(--muted)">No other orders for this email.</span>'; return; }
+    box.innerHTML = r.rows.map(o => {
+      const d = o.created_at ? new Date(o.created_at).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : '';
+      const ff = o.cancelled_at ? '<span style="color:var(--red)">cancelled</span>' : esc(o.fulfillment_status || '');
+      const comm = o.is_communicator ? ' <span style="background:rgba(16,17,20,.06);border-radius:5px;padding:0 5px;font-size:10px">Communicator</span>' : '';
+      const its = (o.items || []).map(it => `${esc(it.title || '')}${it.qty > 1 ? ' ×' + it.qty : ''}`).join(', ');
+      const link = r.admin_base ? `<a href="${r.admin_base}${o.shopify_id}" target="_blank"><b>${esc(o.order_number || '')}</b></a>` : `<b>${esc(o.order_number || '')}</b>`;
+      return `<div style="margin-bottom:4px">${link}${comm} <span style="color:var(--muted);font-size:12px">· ${d} · ${ff}</span>${its ? `<br><span style="color:var(--muted);font-size:12px">${its}</span>` : ''}</div>`;
+    }).join('');
+  } catch (e) { box.dataset.loaded = ''; box.innerHTML = '⚠️ ' + e.message; }
 }
 async function coLoadTickets(key, email) {
   const box = document.getElementById('co-tix-' + key);
