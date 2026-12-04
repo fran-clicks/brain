@@ -5525,7 +5525,7 @@ async function buildDailyReport(idSync) {
   for (const r of commCareRows) {
     const base = String(r.title || '').replace(/^\s*clicks care coverage for\s*/i, '').trim();
     const rm = /\(([^)]+)\)/.exec(base);
-    const region = rm ? (rm[1].toUpperCase() === 'CAD' ? 'CA' : rm[1].toUpperCase()) : '';
+    const region = rm ? rm[1].toUpperCase() : ''; // keep Shopify's region token as-is (US, CAD)
     const device = base.replace(/\s*\([^)]*\)\s*/, '').trim() || 'Clicks Care';
     const d = (careByDevice[device] ||= { units: 0, regions: {} });
     d.units += r.u;
