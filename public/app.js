@@ -55,6 +55,7 @@ document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
   if (s === 'freight') loadFreight();
   if (s === 'communicator') loadCommunicator();
   if (s === 'commorders') loadCommOrders();
+  if (s === 'gigs') loadGigs();
   if (s === 'repairs') loadRepairs();
   if (s === 'conn') { loadConnectorTypes(); loadConnectors(); loadRequests(); loadMembers(); loadHealth(); }
   try { history.replaceState(null, '', '#' + s); } catch (e) {}
@@ -141,6 +142,7 @@ function coRow(o) {
           ${!o.fsid && !o.sb_shipment_id ? '<span style="color:var(--muted)">no 3PL ID yet</span>' : ''}</div>
       </div>
       <div style="margin-top:10px"><div style="color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em">IMEIs</div>${(o.imeis && o.imeis.length) ? o.imeis.map(esc).join('<br>') : '<span style="color:var(--muted)">none uploaded yet</span>'}</div>
+      <div style="margin-top:10px"><div style="color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em">Gigs SIMs</div>${gigsSubsHtml(o.gigs)}</div>
       <div style="margin-top:10px"><div style="color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em">Gorgias tickets</div><div id="co-tix-${key}"><span style="color:var(--muted)">—</span></div></div>
       <div style="margin-top:10px"><div style="color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em">Items</div>${items || '—'}</div>
       ${tags ? `<div style="margin-top:10px"><div style="color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em">Tags</div>${tags}</div>` : ''}
@@ -199,6 +201,130 @@ async function coBackfillEmails() {
       if (!done) await new Promise(res => setTimeout(res, 400));
     }
     note.textContent = `✉️ Email backfill complete — ${total} orders updated. Email search now works across history.`;
+  } catch (e) { note.textContent = '⚠️ ' + e.message; }
+  finally { btn.disabled = false; }
+}
+
+// ---------- Gigs SIMs (shared render helpers + tab) ----------
+function gigsStatusChip(status) {
+  const s = String(status || '').toLowerCase();
+  const c = s === 'active' ? 'var(--green)' : s === 'ended' ? '#9ca3af'
+    : (s === 'restricted') ? 'var(--red)' : '#b45309'; // pending/initiated → amber
+  return `<span style="background:${c};color:#fff;font-weight:600;padding:1px 8px;border-radius:6px;font-size:11px">${esc(status || '—')}</span>`;
+}
+function gigsMoney(price, cur) {
+  if (price == null) return '';
+  const sym = cur === 'USD' ? '$' : cur === 'EUR' ? '€' : cur === 'GBP' ? '£' : '';
+  return `${sym}${(price / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+// one subscription as a compact card. opts.showMatch adds the email/name match badge (used in order details)
+function gigsSubCard(s, opts = {}) {
+  const price = gigsMoney(s.plan_price, s.plan_currency);
+  const matchBadge = opts.showMatch && s.match
+    ? `<span title="matched by ${s.match}" style="background:${s.match === 'email' ? 'rgba(5,150,105,.14)' : 'rgba(180,83,9,.16)'};color:${s.match === 'email' ? 'var(--green)' : '#b45309'};font-size:10px;font-weight:700;padding:1px 6px;border-radius:5px;margin-left:6px">${s.match === 'email' ? 'email match' : 'name match'}</span>`
+    : '';
+  const ended = s.ended_at ? ` · ended ${new Date(s.ended_at).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}` : '';
+  const act = s.activated_at ? `activated ${new Date(s.activated_at).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}` : 'not activated';
+  return `<div style="border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-bottom:6px">
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+      ${gigsStatusChip(s.status)}
+      <b>${s.phone ? esc(s.phone) : '<span style="color:var(--muted);font-weight:400">no number</span>'}</b>
+      ${matchBadge}
+      <span style="margin-left:auto;color:var(--muted);font-size:12px">${esc(s.plan_name || '')}${price ? ' · ' + price : ''}${s.coverage ? ' · ' + esc(s.coverage) : ''}</span>
+    </div>
+    <div style="font-size:12px;color:var(--muted);margin-top:4px">
+      ICCID ${s.iccid ? `<span style="font-family:monospace;color:var(--ink)">${esc(s.iccid)}</span>` : '—'}
+      ${s.sim_type ? ' · ' + esc(s.sim_type) : ''}${s.sim_status ? ' · SIM ' + esc(s.sim_status) : ''} · ${act}${ended}
+    </div>
+  </div>`;
+}
+// list of subs for an order's details (o.gigs is an array, newest first)
+function gigsSubsHtml(gigs) {
+  if (!gigs || !gigs.length) return '<span style="color:var(--muted)">no matching Gigs SIM (customer may have used a different email/name)</span>';
+  return gigs.map(s => gigsSubCard(s, { showMatch: true })).join('');
+}
+
+let ggOffset = 0, ggQuery = '', ggAdminBase = '', ggLoading = false, ggSearchTimer = null;
+function loadGigs() {
+  document.getElementById('ggAdminBar').style.display = window.isAdmin ? 'inline' : 'none';
+  if (!document.getElementById('ggList').children.length) gigsReload();
+}
+document.getElementById('ggSearch').oninput = (e) => {
+  clearTimeout(ggSearchTimer);
+  ggSearchTimer = setTimeout(() => gigsReload(), 300);
+};
+function gigsReload() {
+  ggQuery = (document.getElementById('ggSearch').value || '').trim();
+  ggOffset = 0;
+  document.getElementById('ggList').innerHTML = '';
+  gigsFetch(true);
+}
+async function gigsLoadMore() { await gigsFetch(false); }
+async function gigsFetch(reset) {
+  if (ggLoading) return;
+  ggLoading = true;
+  document.getElementById('ggUpdating').classList.add('on');
+  const filter = document.getElementById('ggFilter').value;
+  if (reset) document.getElementById('ggNote').textContent = 'Loading…';
+  try {
+    const r = await api(`/api/gigs/list?q=${encodeURIComponent(ggQuery)}&filter=${filter}&offset=${ggOffset}&limit=25`);
+    ggAdminBase = r.admin_base || '';
+    if (!r.configured) {
+      document.getElementById('ggCounts').innerHTML = '<span style="color:#b45309">⚠️ Gigs not configured yet — set <code>GIGS_API_KEY</code> and <code>GIGS_PROJECT</code> in the server environment, then press “Sync from Gigs”.</span>';
+    } else {
+      const sync = r.sync ? ` · last sync ${r.sync.last_run ? new Date(r.sync.last_run).toLocaleString('en-GB') : '—'}${r.sync.done === false ? ' (more pending)' : ''}` : '';
+      document.getElementById('ggCounts').textContent = `${(r.counts?.total ?? 0).toLocaleString()} subscriptions cached · ${(r.counts?.active ?? 0).toLocaleString()} active${sync}`;
+    }
+    const list = document.getElementById('ggList');
+    if (reset && !r.rows.length) {
+      document.getElementById('ggNote').textContent = r.configured ? 'No subscriptions match.' : 'Nothing cached yet.';
+    } else {
+      list.insertAdjacentHTML('beforeend', r.rows.map(gigsRow).join(''));
+      const shown = list.querySelectorAll('.gg-row').length;
+      document.getElementById('ggNote').textContent = `${shown} shown${r.hasMore ? ' · more available' : ''}`;
+    }
+    ggOffset += r.rows.length;
+    document.getElementById('ggMoreBtn').style.display = r.hasMore ? 'inline-flex' : 'none';
+  } catch (e) { document.getElementById('ggNote').textContent = '⚠️ ' + e.message; }
+  finally { ggLoading = false; document.getElementById('ggUpdating').classList.remove('on'); }
+}
+function gigsRow(r) {
+  const nums = [...(r.email_nums || []), ...(r.name_nums || [])];
+  const tier = (r.email_nums && r.email_nums.length) ? 'email' : ((r.name_nums && r.name_nums.length) ? 'name' : null);
+  const matchHtml = tier
+    ? `<span style="background:${tier === 'email' ? 'rgba(5,150,105,.14)' : 'rgba(180,83,9,.16)'};color:${tier === 'email' ? 'var(--green)' : '#b45309'};font-size:11px;font-weight:700;padding:1px 7px;border-radius:5px">${tier === 'email' ? 'matched' : 'name only'}</span> ` + nums.map(n => `<a href="#" onclick="gigsOpenOrder('${esc(String(n)).replace(/'/g,'&#39;')}');return false" style="font-size:12px">${esc(String(n))}</a>`).join(', ')
+    : '<span style="color:var(--muted);font-size:12px">no CT order</span>';
+  return `<div class="gg-row" style="border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-bottom:8px">
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+      ${gigsStatusChip(r.status)}
+      <b style="min-width:150px">${r.full_name ? esc(r.full_name) : '<span style="font-weight:400;color:var(--muted)">no name</span>'}</b>
+      <span style="flex:1;min-width:160px">${r.email ? `<a href="mailto:${esc(r.email)}">${esc(r.email)}</a>` : '<span style="color:var(--muted)">no email</span>'}</span>
+      <span style="font-size:13px">${r.phone ? esc(r.phone) : ''}</span>
+    </div>
+    <div style="font-size:12px;color:var(--muted);margin-top:5px">
+      ICCID ${r.iccid ? `<span style="font-family:monospace;color:var(--ink)">${esc(r.iccid)}</span>` : '—'}
+      ${r.sim_type ? ' · ' + esc(r.sim_type) : ''} · ${esc(r.plan_name || 'no plan')}${r.coverage ? ' · ' + esc(r.coverage) : ''}
+    </div>
+    <div style="margin-top:6px">${matchHtml}</div>
+  </div>`;
+}
+// jump to the Communicator Orders tab and search this order number
+function gigsOpenOrder(num) {
+  const btn = document.querySelector('nav button[data-s="commorders"]');
+  if (btn) btn.click();
+  const box = document.getElementById('coSearch');
+  if (box) { box.value = num; coSearch(num); }
+}
+async function gigsSync() {
+  const btn = document.getElementById('ggSyncBtn');
+  btn.disabled = true;
+  const note = document.getElementById('ggNote');
+  note.textContent = 'Syncing from Gigs…';
+  try {
+    const r = await api('/api/gigs/sync', { method: 'POST', body: '{}' });
+    if (r.configured === false) note.textContent = '⚠️ Gigs not configured — set GIGS_API_KEY and GIGS_PROJECT in the server environment first.';
+    else note.textContent = `📶 Synced ${r.upserts || 0} subscriptions${r.stoppedEarly ? ' (more pending — run again)' : ''}${r.error ? ' · ⚠️ ' + r.error : ''}`;
+    gigsReload();
   } catch (e) { note.textContent = '⚠️ ' + e.message; }
   finally { btn.disabled = false; }
 }

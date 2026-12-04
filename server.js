@@ -3251,6 +3251,160 @@ app.post('/api/shipbob/id-sync', async (req, res) => {
   } catch (e) { send500(res, e, 502); }
 });
 
+// ---------- Gigs (SIM / connectivity) ----------
+// Each Communicator will ship with a Gigs SIM. We pull every subscription from the Gigs project into a
+// local cache, then match them to Shopify/Communicator orders by email (name as a weak fallback) at query
+// time — so matches stay correct as new orders and subscriptions arrive, with no stored FK to re-run.
+// Config comes from Brain's env (GIGS_API_KEY + GIGS_PROJECT); a sync_state override is allowed too.
+// Everything is a safe no-op until a key is present, so nothing breaks before the real Clicks key exists.
+const GIGS_BASE = 'https://api.gigs.com';
+async function gigsConfig() {
+  // env first; optional DB override lets you set it without a redeploy
+  const ov = (await pool.query(`SELECT v FROM sync_state WHERE k='gigs_config'`)).rows[0]?.v || {};
+  const key = process.env.GIGS_API_KEY || ov.key || '';
+  const project = process.env.GIGS_PROJECT || ov.project || '';
+  if (!key || !project) return null;
+  return { key, project };
+}
+async function gigsGet(cfg, subpath) {
+  const url = /^https?:\/\//.test(subpath) ? subpath : `${GIGS_BASE}/projects/${cfg.project}${subpath}`;
+  const r = await fetch(url, { headers: { Authorization: `Bearer ${cfg.key}`, Accept: 'application/json' } });
+  const text = await r.text();
+  let body; try { body = JSON.parse(text); } catch { body = text; }
+  if (!r.ok) throw new Error(`Gigs ${subpath} → ${r.status}: ${typeof body === 'string' ? body.slice(0, 200) : JSON.stringify(body).slice(0, 200)}`);
+  return body;
+}
+async function ensureGigsTable() {
+  await pool.query(`CREATE TABLE IF NOT EXISTS gigs_subscriptions (
+    sub_id TEXT PRIMARY KEY,
+    user_id TEXT, email TEXT, full_name TEXT, phone TEXT,
+    iccid TEXT, sim_id TEXT, sim_status TEXT, sim_type TEXT,
+    plan_name TEXT, plan_price INT, plan_currency TEXT, coverage TEXT,
+    status TEXT, activated_at TIMESTAMPTZ, ended_at TIMESTAMPTZ, gigs_created_at TIMESTAMPTZ,
+    raw JSONB, synced_at TIMESTAMPTZ DEFAULT now())`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_gigs_email ON gigs_subscriptions (lower(email))`).catch(() => {});
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_gigs_name ON gigs_subscriptions (lower(full_name))`).catch(() => {});
+  await pool.query(`CREATE INDEX IF NOT EXISTS idx_gigs_iccid ON gigs_subscriptions (iccid)`).catch(() => {});
+}
+// pull the fields we care about out of a subscription object (user/phone/sim/plan are all nested on it)
+function normalizeGigsSub(s) {
+  const u = s.user || {}, sim = s.sim || {}, plan = s.plan || {};
+  const cov = plan.coverage || {};
+  return {
+    sub_id: s.id, user_id: u.id || '', email: (u.email || '').trim(), full_name: (u.fullName || '').trim(),
+    phone: s.phoneNumber || '', iccid: sim.iccid || '', sim_id: sim.id || '', sim_status: sim.status || '', sim_type: sim.type || '',
+    plan_name: plan.name || '', plan_price: plan.price?.amount ?? null, plan_currency: plan.price?.currency || '',
+    coverage: (Array.isArray(cov.countries) ? cov.countries.join(',') : (cov.id || '')).toUpperCase(),
+    status: s.status || '', activated_at: s.activatedAt || null, ended_at: s.endedAt || null, gigs_created_at: s.createdAt || null,
+    raw: s
+  };
+}
+async function upsertGigsSub(n) {
+  await pool.query(
+    `INSERT INTO gigs_subscriptions (sub_id,user_id,email,full_name,phone,iccid,sim_id,sim_status,sim_type,
+       plan_name,plan_price,plan_currency,coverage,status,activated_at,ended_at,gigs_created_at,raw,synced_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,now())
+     ON CONFLICT (sub_id) DO UPDATE SET user_id=$2,email=$3,full_name=$4,phone=$5,iccid=$6,sim_id=$7,sim_status=$8,
+       sim_type=$9,plan_name=$10,plan_price=$11,plan_currency=$12,coverage=$13,status=$14,activated_at=$15,
+       ended_at=$16,gigs_created_at=$17,raw=$18,synced_at=now()`,
+    [n.sub_id, n.user_id, n.email, n.full_name, n.phone, n.iccid, n.sim_id, n.sim_status, n.sim_type,
+     n.plan_name, n.plan_price, n.plan_currency, n.coverage, n.status, n.activated_at, n.ended_at, n.gigs_created_at,
+     JSON.stringify(n.raw)]);
+}
+let gigsSyncRunning = false;
+const GIGS_STATUSES = 'active,ended,pending,restricted,initiated';
+// Page through every subscription in the project and upsert it. Resumes from a stored cursor so a long run
+// (or a deadline cut-off) can continue next time. deadline (epoch ms) lets the nightly job bail gracefully.
+async function syncGigs(deadline) {
+  const cfg = await gigsConfig();
+  if (!cfg) return { configured: false };
+  if (gigsSyncRunning) return { skipped: true };
+  gigsSyncRunning = true;
+  await ensureGigsTable();
+  let upserts = 0, pages = 0, lastError = null, stoppedEarly = false;
+  const st = (await pool.query(`SELECT v FROM sync_state WHERE k='gigs_sync'`)).rows[0]?.v || {};
+  let after = st.done === false ? (st.cursor || '') : ''; // resume mid-pass, else start fresh
+  try {
+    let done = false;
+    while (!done) {
+      if (deadline && Date.now() > deadline) { stoppedEarly = true; break; }
+      const qs = `?limit=200&status=${GIGS_STATUSES}` + (after ? `&after=${encodeURIComponent(after)}` : '');
+      const body = await gigsGet(cfg, `/subscriptions${qs}`);
+      const items = body.items || [];
+      for (const s of items) { await upsertGigsSub(normalizeGigsSub(s)); upserts++; }
+      pages++;
+      after = body.moreItemsAfter || '';
+      if (!after) { done = true; }
+      await pool.query(`INSERT INTO sync_state (k,v) VALUES ('gigs_sync',$1) ON CONFLICT (k) DO UPDATE SET v=$1`,
+        [JSON.stringify({ cursor: after || null, done, last_run: new Date().toISOString(), upserts })]).catch(() => {});
+      if (pages >= 500) { stoppedEarly = true; break; } // hard safety cap
+    }
+  } catch (e) { lastError = String(e.message); console.error('gigs sync:', lastError); }
+  finally { gigsSyncRunning = false; }
+  return { upserts, pages, stoppedEarly, error: lastError };
+}
+// read-only probe: fetch a couple of records and report the shape WITHOUT storing anything.
+// Lets you validate connectivity/credentials on Render before turning on the real sync.
+app.get('/api/gigs/probe', async (req, res) => {
+  if (!(await isAdminReq(req))) return res.status(403).json({ error: 'admins only' });
+  const cfg = await gigsConfig();
+  if (!cfg) return res.json({ configured: false, hint: 'Set GIGS_API_KEY and GIGS_PROJECT in the environment.' });
+  try {
+    const subs = await gigsGet(cfg, `/subscriptions?limit=2&status=${GIGS_STATUSES}`);
+    const sample = (subs.items || []).map(normalizeGigsSub);
+    res.json({ configured: true, project: cfg.project, count_returned: (subs.items || []).length,
+      more: !!subs.moreItemsAfter, sample });
+  } catch (e) { send500(res, e, 502); }
+});
+app.post('/api/gigs/sync', async (req, res) => {
+  if (!(await isAdminReq(req))) return res.status(403).json({ error: 'admins only' });
+  try { res.json(await syncGigs()); }
+  catch (e) { send500(res, e, 502); }
+});
+// list cached Gigs subscriptions + their match to Communicator orders (email, name fallback), for the Gigs tab
+app.get('/api/gigs/list', async (req, res) => {
+  if (!(await isAdminReq(req))) return res.status(403).json({ error: 'admins only' });
+  const cfg = await gigsConfig();
+  await ensureGigsTable();
+  const q = String(req.query.q || '').trim();
+  const filter = String(req.query.filter || 'all'); // all | matched | unmatched
+  const limit = Math.min(Math.max(parseInt(req.query.limit) || 25, 1), 100);
+  const offset = Math.max(parseInt(req.query.offset) || 0, 0);
+  const params = [];
+  const conds = [];
+  if (q) { params.push(`%${q}%`); conds.push(`(gs.email ILIKE $${params.length} OR gs.full_name ILIKE $${params.length} OR gs.phone ILIKE $${params.length} OR gs.iccid ILIKE $${params.length})`); }
+  // match against Communicator orders: email first, then name (only when email didn't already match)
+  const matchJoin = `LEFT JOIN LATERAL (
+      SELECT array_agg(DISTINCT oc.order_number) FILTER (WHERE gs.email<>'' AND lower(oc.email)=lower(gs.email)) email_nums,
+             array_agg(DISTINCT oc.order_number) FILTER (WHERE NOT (gs.email<>'' AND lower(oc.email)=lower(gs.email))
+                                                           AND gs.full_name<>'' AND lower(oc.ship_address->>'name')=lower(gs.full_name)) name_nums
+      FROM orders_cache oc
+      WHERE oc.is_communicator AND (
+        (gs.email<>'' AND lower(oc.email)=lower(gs.email)) OR
+        (gs.full_name<>'' AND lower(oc.ship_address->>'name')=lower(gs.full_name)))
+    ) m ON true`;
+  if (filter === 'matched') conds.push(`(m.email_nums IS NOT NULL OR m.name_nums IS NOT NULL)`);
+  else if (filter === 'unmatched') conds.push(`(m.email_nums IS NULL AND m.name_nums IS NULL)`);
+  const where = conds.length ? 'WHERE ' + conds.join(' AND ') : '';
+  params.push(limit + 1, offset);
+  try {
+    const rows = (await pool.query(
+      `SELECT gs.sub_id, gs.email, gs.full_name, gs.phone, gs.iccid, gs.sim_status, gs.sim_type,
+              gs.plan_name, gs.plan_price, gs.plan_currency, gs.coverage, gs.status,
+              gs.activated_at, gs.ended_at, gs.gigs_created_at,
+              m.email_nums, m.name_nums
+       FROM gigs_subscriptions gs ${matchJoin} ${where}
+       ORDER BY gs.gigs_created_at DESC NULLS LAST
+       LIMIT $${params.length - 1} OFFSET $${params.length}`, params)).rows;
+    const hasMore = rows.length > limit;
+    const admin_base = shopifyAdminOrderBase((await getConnector('shopify'))?.config?.store_domain);
+    const counts = (await pool.query(`SELECT count(*)::int total,
+        count(*) FILTER (WHERE status='active')::int active FROM gigs_subscriptions`)).rows[0];
+    const sync = (await pool.query(`SELECT v FROM sync_state WHERE k='gigs_sync'`)).rows[0]?.v || null;
+    res.json({ configured: !!cfg, hasMore, offset, limit, rows: rows.slice(0, limit), admin_base, counts, sync });
+  } catch (e) { send500(res, e, 502); }
+});
+
 // ---------- Freight tracker (shipment builder: fields, items, documents, configurable stage stepper) ----------
 const FREIGHT_STAGES = ['Shipment booked', 'Picked up / dropped off', 'En route to destination country',
   'Arrived at destination country', 'Customs clearance', 'En route to final warehouse', 'Arrived at warehouse'];
@@ -3942,7 +4096,17 @@ app.get('/api/communicator/orders', async (req, res) => {
       `SELECT oc.shopify_id, oc.order_number, oc.created_at, oc.email, oc.country, oc.currency, oc.total_price,
               oc.financial_status, oc.fulfillment_status, oc.cancelled_at, oc.ship_address, oc.items, oc.order_tags,
               fo.fsid, so.shipment_id sb_shipment_id, so.sb_order_id,
-              (SELECT array_agg(DISTINCT di.imei) FROM device_imeis di WHERE ${IMEI_MATCH}) imeis
+              (SELECT array_agg(DISTINCT di.imei) FROM device_imeis di WHERE ${IMEI_MATCH}) imeis,
+              (SELECT coalesce(jsonb_agg(jsonb_build_object(
+                  'sub_id', gs.sub_id, 'status', gs.status, 'phone', gs.phone, 'iccid', gs.iccid,
+                  'sim_status', gs.sim_status, 'sim_type', gs.sim_type, 'plan_name', gs.plan_name,
+                  'plan_price', gs.plan_price, 'plan_currency', gs.plan_currency, 'coverage', gs.coverage,
+                  'activated_at', gs.activated_at, 'ended_at', gs.ended_at,
+                  'match', CASE WHEN oc.email<>'' AND lower(gs.email)=lower(oc.email) THEN 'email' ELSE 'name' END)
+                  ORDER BY gs.activated_at DESC NULLS LAST), '[]'::jsonb)
+                FROM gigs_subscriptions gs
+                WHERE (oc.email<>'' AND lower(gs.email)=lower(oc.email))
+                   OR (gs.full_name<>'' AND lower(gs.full_name)=lower(oc.ship_address->>'name'))) gigs
        FROM orders_cache oc
        LEFT JOIN floship_orders fo ON fo.order_ref = oc.order_number
        LEFT JOIN shipbob_orders so ON so.shopify_id = oc.shopify_id::text
@@ -5117,6 +5281,12 @@ function fmtIdSync(label, r) {
     + (r.more ? ' · more pending (continues next run)' : '');
   return `*${label}*\n${detail}`;
 }
+function fmtGigsSync(r) {
+  const label = '📶 Gigs SIM sync';
+  if (!r) return `*${label}*\n_didn't run_`;
+  if (r.error) return `*${label}*\n⚠️ failed to run — ${r.error}`;
+  return `*${label}*\n${r.upserts || 0} subscriptions synced` + (r.stoppedEarly ? ' · more pending (continues next run)' : '');
+}
 async function buildDailyReport(idSync) {
   await refreshForReport();
   const sym = c => c === 'GBP' ? '£' : c === 'EUR' ? '€' : c === 'USD' ? '$' : '';
@@ -5395,7 +5565,8 @@ async function buildDailyReport(idSync) {
     { type: 'section', text: { type: 'mrkdwn', text: `*🇺🇸 ShipBob (US demand) — run out ≤90d (${fcShipbob.count}):*\n${fcShipbob.text}` } },
     { type: 'section', text: { type: 'mrkdwn', text: `*🌍 Floship (rest-of-world demand) — run out ≤90d (${fcFloship.count}):*\n${fcFloship.text}` } },
     ...(idSync ? [{ type: 'section', text: { type: 'mrkdwn', text:
-      fmtIdSync('🔗 Floship ID sync (7d)', idSync.floship) + '\n\n' + fmtIdSync('🚚 ShipBob ID sync (7d)', idSync.shipbob) } }] : []),
+      fmtIdSync('🔗 Floship ID sync (7d)', idSync.floship) + '\n\n' + fmtIdSync('🚚 ShipBob ID sync (7d)', idSync.shipbob)
+      + (idSync.gigs && idSync.gigs.configured !== false ? '\n\n' + fmtGigsSync(idSync.gigs) : '') } }] : []),
     { type: 'divider' },
     { type: 'context', elements: [{ type: 'mrkdwn', text: '*🚢 Freight*' }] },
     { type: 'section', text: { type: 'mrkdwn', text: freightLine } },
@@ -5470,13 +5641,15 @@ setInterval(async () => {
         ]);
         let idSync = {};
         try {
-          const [fl, sb] = await Promise.allSettled([
+          const [fl, sb, gg] = await Promise.allSettled([
             withTimeout(floshipFsidWindow('recent'), 30000, 'Floship ID sync'),
-            withTimeout(shipbobIdWindow('recent'), 30000, 'ShipBob ID sync')
+            withTimeout(shipbobIdWindow('recent'), 30000, 'ShipBob ID sync'),
+            withTimeout(syncGigs(Date.now() + 25000), 30000, 'Gigs sync') // no-op if GIGS_API_KEY unset
           ]);
           idSync = {
             floship: fl.status === 'fulfilled' ? fl.value : { error: fl.reason?.message || String(fl.reason) },
-            shipbob: sb.status === 'fulfilled' ? sb.value : { error: sb.reason?.message || String(sb.reason) }
+            shipbob: sb.status === 'fulfilled' ? sb.value : { error: sb.reason?.message || String(sb.reason) },
+            gigs: gg.status === 'fulfilled' ? gg.value : { error: gg.reason?.message || String(gg.reason) }
           };
         } catch (e) { idSync = { floship: { error: e.message }, shipbob: { error: e.message } }; }
         console.log('daily id syncs:', JSON.stringify(idSync));
@@ -5641,6 +5814,7 @@ initDb()
     bootSync().catch(e => console.error('boot sync:', e.message));
     backfillNonSupport().catch(e => console.error('non_support backfill:', e.message)); // runs after listen so it never blocks boot
     backfillIsCommunicator().catch(e => console.error('is_communicator backfill:', e.message)); // one-time flag for the Communicator Orders tab
+    ensureGigsTable().catch(e => console.error('gigs table:', e.message)); // so the Communicator join never hits a missing table before the first sync
   })
   .catch((e) => { console.error('DB init failed:', e); process.exit(1); });
 

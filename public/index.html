@@ -244,6 +244,7 @@ footer{color:rgba(16,17,20,.45)}
   <button data-s="gorgias">🎧 Gorgias</button>
   <button data-s="communicator">📟 Communicator</button>
   <button data-s="commorders">🔎 Communicator Orders</button>
+  <button data-s="gigs">📶 Gigs SIMs</button>
   <button data-s="repairs">🔧 Communicator repairs</button>
   <button data-s="klaviyo">✉️ Klaviyo</button>
   <button data-s="sales">🛒 Shopify</button>
@@ -656,6 +657,33 @@ footer{color:rgba(16,17,20,.45)}
     <button class="btn" id="coMoreBtn" onclick="coLoadMore()" style="display:none;padding:7px 18px">Load more</button>
   </div>
   <div class="note" id="coNote" style="margin-top:10px"></div>
+</div>
+
+<!-- GIGS SIMs (cache of every Gigs subscription, matched to Communicator orders by email / name) -->
+<div class="section" id="s-gigs">
+  <div class="synchead">
+    <div>
+      <div style="font-size:22px;font-weight:800;letter-spacing:-.01em">📶 Gigs SIMs</div>
+      <div style="color:var(--muted);font-size:13px;margin-top:2px">Every Gigs subscription (SIM, phone, plan, status), matched to Communicator orders by email — name as fallback. Search by email, name, phone or ICCID. <span class="updating-pill" id="ggUpdating"><div class="spin"></div>Loading…</span></div>
+    </div>
+    <span id="ggAdminBar" style="display:none">
+      <button class="btn" id="ggSyncBtn" onclick="gigsSync()" style="margin:0;padding:6px 14px" title="Pull the latest subscriptions from Gigs">🔄 Sync from Gigs</button>
+    </span>
+  </div>
+  <div id="ggCounts" style="color:var(--muted);font-size:13px;margin-top:10px"></div>
+  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px">
+    <input class="search" id="ggSearch" placeholder="Search email, name, phone or ICCID…" style="margin:0;flex:1;min-width:220px">
+    <select id="ggFilter" onchange="gigsReload()" style="padding:7px 10px;border:1px solid var(--line);border-radius:8px">
+      <option value="all">All</option>
+      <option value="matched">Matched to CT order</option>
+      <option value="unmatched">Unmatched (no CT order)</option>
+    </select>
+  </div>
+  <div id="ggList" style="margin-top:10px"></div>
+  <div style="text-align:center;margin-top:12px">
+    <button class="btn" id="ggMoreBtn" onclick="gigsLoadMore()" style="display:none;padding:7px 18px">Load more</button>
+  </div>
+  <div class="note" id="ggNote" style="margin-top:10px"></div>
 </div>
 
 <!-- UK STOCK -->
