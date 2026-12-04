@@ -607,6 +607,13 @@ const CONNECTOR_TYPES = {
       { key: 'base_url', label: 'Inventory/stock API URL Floship gave you (full endpoint)', secret: false },
       { key: 'token', label: 'API token / key', secret: true }
     ]
+  },
+  gigs: {
+    label: 'Gigs (SIM / connectivity)',
+    fields: [
+      { key: 'api_key', label: 'Gigs API key, starts with gpk_ (Gigs dashboard → Developers → API keys)', secret: true },
+      { key: 'project', label: 'Project ID (optional — leave blank to auto-detect from the key)', secret: false, optional: true }
+    ]
   }
 };
 
@@ -817,6 +824,19 @@ app.post('/api/connectors', async (req, res) => {
       const p = await floshipProbe(config.base_url, config.token);
       if (!p.ok) throw new Error(`no auth style worked (last: ${p.auth || '?'} → ${p.status || p.error})`);
       meta = { endpoint: String(config.base_url).replace(/^https?:\/\//, '').split('/')[0], auth: p.auth, products_url: p.url };
+    } else if (type === 'gigs') {
+      const projects = await gigsListProjects(config.api_key);
+      if (!projects.length) throw new Error('the key can see no projects');
+      const want = String(config.project || '').trim();
+      if (want) {
+        if (!projects.some(p => p.id === want)) throw new Error(`project "${want}" not visible to this key (saw: ${projects.map(p => p.id).join(', ')})`);
+      } else if (projects.length === 1) {
+        config.project = projects[0].id; // auto-detect the single project
+      } else {
+        throw new Error(`key sees ${projects.length} projects — set the Project ID field to one of: ${projects.map(p => p.id).join(', ')}`);
+      }
+      const chosen = projects.find(p => p.id === config.project) || projects[0];
+      meta = { project: config.project, project_name: chosen?.name || '', projects_seen: projects.length };
     } else if (type === 'klaviyo') {
       const m = await klaviyoRequest(config, '/api/metrics/');
       meta = { metrics_visible: (m.data || []).length };
@@ -846,6 +866,7 @@ app.post('/api/connectors', async (req, res) => {
   if (type === 'redo') syncRedo(20).catch(e => console.error('initial redo sync:', e.message));
   if (type === 'shipbob') syncShipbob().catch(e => console.error('initial shipbob sync:', e.message));
   if (type === 'floship') syncFloship().catch(e => console.error('initial floship sync:', e.message));
+  if (type === 'gigs') syncGigs().catch(e => console.error('initial gigs sync:', e.message));
   res.status(201).json(rows[0]);
 });
 
@@ -3255,16 +3276,24 @@ app.post('/api/shipbob/id-sync', async (req, res) => {
 // Each Communicator will ship with a Gigs SIM. We pull every subscription from the Gigs project into a
 // local cache, then match them to Shopify/Communicator orders by email (name as a weak fallback) at query
 // time — so matches stay correct as new orders and subscriptions arrive, with no stored FK to re-run.
-// Config comes from Brain's env (GIGS_API_KEY + GIGS_PROJECT); a sync_state override is allowed too.
-// Everything is a safe no-op until a key is present, so nothing breaks before the real Clicks key exists.
+// Config comes from the Gigs connector added on the ＋ page (env is only a legacy fallback).
+// Everything is a safe no-op until it's connected, so nothing breaks before the real Clicks key exists.
 const GIGS_BASE = 'https://api.gigs.com';
 async function gigsConfig() {
-  // env first; optional DB override lets you set it without a redeploy
-  const ov = (await pool.query(`SELECT v FROM sync_state WHERE k='gigs_config'`)).rows[0]?.v || {};
-  const key = process.env.GIGS_API_KEY || ov.key || '';
-  const project = process.env.GIGS_PROJECT || ov.project || '';
+  // the Gigs connector (added on the ＋ page) is the source of truth; env is only a legacy fallback
+  const conn = await getConnector('gigs');
+  const key = conn?.config?.api_key || process.env.GIGS_API_KEY || '';
+  const project = conn?.config?.project || process.env.GIGS_PROJECT || '';
   if (!key || !project) return null;
   return { key, project };
+}
+// list the projects a key can see — used to verify the connector and auto-detect the project id
+async function gigsListProjects(key) {
+  const r = await fetch(`${GIGS_BASE}/projects`, { headers: { Authorization: `Bearer ${key}`, Accept: 'application/json' } });
+  const text = await r.text();
+  let body; try { body = JSON.parse(text); } catch { body = text; }
+  if (!r.ok) throw new Error(`Gigs /projects → ${r.status}: ${typeof body === 'string' ? body.slice(0, 160) : JSON.stringify(body).slice(0, 160)}`);
+  return body.items || [];
 }
 async function gigsGet(cfg, subpath) {
   const url = /^https?:\/\//.test(subpath) ? subpath : `${GIGS_BASE}/projects/${cfg.project}${subpath}`;
@@ -3348,7 +3377,7 @@ async function syncGigs(deadline) {
 app.get('/api/gigs/probe', async (req, res) => {
   if (!(await isAdminReq(req))) return res.status(403).json({ error: 'admins only' });
   const cfg = await gigsConfig();
-  if (!cfg) return res.json({ configured: false, hint: 'Set GIGS_API_KEY and GIGS_PROJECT in the environment.' });
+  if (!cfg) return res.json({ configured: false, hint: 'Add the Gigs connector on the ＋ page first.' });
   try {
     const subs = await gigsGet(cfg, `/subscriptions?limit=2&status=${GIGS_STATUSES}`);
     const sample = (subs.items || []).map(normalizeGigsSub);

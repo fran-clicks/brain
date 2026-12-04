@@ -270,7 +270,7 @@ async function gigsFetch(reset) {
     const r = await api(`/api/gigs/list?q=${encodeURIComponent(ggQuery)}&filter=${filter}&offset=${ggOffset}&limit=25`);
     ggAdminBase = r.admin_base || '';
     if (!r.configured) {
-      document.getElementById('ggCounts').innerHTML = '<span style="color:#b45309">⚠️ Gigs not configured yet — set <code>GIGS_API_KEY</code> and <code>GIGS_PROJECT</code> in the server environment, then press “Sync from Gigs”.</span>';
+      document.getElementById('ggCounts').innerHTML = '<span style="color:#b45309">⚠️ Gigs isn’t connected yet — add it on the ＋ (Connectors) page, then press “Sync from Gigs”.</span>';
     } else {
       const sync = r.sync ? ` · last sync ${r.sync.last_run ? new Date(r.sync.last_run).toLocaleString('en-GB') : '—'}${r.sync.done === false ? ' (more pending)' : ''}` : '';
       document.getElementById('ggCounts').textContent = `${(r.counts?.total ?? 0).toLocaleString()} subscriptions cached · ${(r.counts?.active ?? 0).toLocaleString()} active${sync}`;
@@ -322,7 +322,7 @@ async function gigsSync() {
   note.textContent = 'Syncing from Gigs…';
   try {
     const r = await api('/api/gigs/sync', { method: 'POST', body: '{}' });
-    if (r.configured === false) note.textContent = '⚠️ Gigs not configured — set GIGS_API_KEY and GIGS_PROJECT in the server environment first.';
+    if (r.configured === false) note.textContent = '⚠️ Gigs isn’t connected — add it on the ＋ (Connectors) page first.';
     else note.textContent = `📶 Synced ${r.upserts || 0} subscriptions${r.stoppedEarly ? ' (more pending — run again)' : ''}${r.error ? ' · ⚠️ ' + r.error : ''}`;
     gigsReload();
   } catch (e) { note.textContent = '⚠️ ' + e.message; }
