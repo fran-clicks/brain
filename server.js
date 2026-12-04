@@ -5525,6 +5525,10 @@ async function buildDailyReport(idSync) {
   };
   const commCareBreak = commCareRows.length
     ? ' (' + commCareRows.map(r => `${r.u}× ${slackEsc(careLabel(r.title, r.variant))}`).join(', ') + ')' : '';
+  // Shipping & Return Protection (Redo checkout add-on) sold today — reported as its own line
+  const shipProt = (await pool.query(`SELECT coalesce(sum((it->>'qty')::int),0)::int u
+    FROM orders_cache, LATERAL jsonb_array_elements(items) it
+    WHERE cancelled_at IS NULL AND ${DAY} = ${TODAY} AND it->>'title' ILIKE '%return protection%'`)).rows[0]?.u || 0;
   const commUnits = commCol.reduce((t, r) => t + r.u, 0);
   const commColText = commCol.length ? commCol.map(r => `${slackEsc(r.colour || '—')} ×${r.u}`).join(' · ') : '_none today_';
   const commLayText = commLay.length ? commLay.map(r => `${slackEsc(r.layout || '—')} ×${r.u}`).join(' · ') : '_none today_';
@@ -5719,7 +5723,8 @@ async function buildDailyReport(idSync) {
     { type: 'context', elements: [{ type: 'mrkdwn', text: `*📟 Communicator* · _today so far: 00:00–${new Date().toLocaleTimeString('en-GB', { timeZone: REPORT_TZ, hour: '2-digit', minute: '2-digit' })} London (partial day)_` }] },
     { type: 'section', fields: [
       { type: 'mrkdwn', text: `*📟 Devices sold*\n${commUnits}` },
-      { type: 'mrkdwn', text: `*🛡️ Clicks Care*\n${commCare}${commCareBreak}  _(${commAttach}% attach)_` }
+      { type: 'mrkdwn', text: `*🛡️ Clicks Care*\n${commCare}${commCareBreak}  _(${commAttach}% attach)_` },
+      { type: 'mrkdwn', text: `*🚚 Shipping & Return Protection*\n${shipProt}` }
     ] },
     { type: 'section', text: { type: 'mrkdwn', text: `*🎨 Devices by colour:* ${commColText}` } },
     { type: 'section', text: { type: 'mrkdwn', text: `*⌨️ Devices by model:* ${commLayText}` } },
