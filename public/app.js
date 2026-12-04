@@ -146,9 +146,19 @@ function coRow(o) {
       <div style="margin-top:10px"><div style="color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em">Gorgias tickets</div><div id="co-tix-${key}"><span style="color:var(--muted)">—</span></div></div>
       <div style="margin-top:10px"><div style="color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em">Items</div>${items || '—'}</div>
       ${tags ? `<div style="margin-top:10px"><div style="color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em">Tags</div>${tags}</div>` : ''}
+      <div style="margin-top:10px"><div style="color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.04em">Shopify metafields</div>${mfHtml(o.metafields)}</div>
       ${adminLink ? `<div style="margin-top:10px"><a href="${adminLink}" target="_blank" style="font-weight:600">Open in Shopify →</a></div>` : ''}
     </div>
   </div>`;
+}
+// render all Shopify order metafields as "namespace.key: value" (url values become links)
+function mfHtml(mfs) {
+  if (!mfs || !mfs.length) return '<span style="color:var(--muted)">none on this order</span>';
+  return mfs.map(m => {
+    const label = `<span style="color:var(--muted)">${esc(m.namespace)}.${esc(m.key)}</span>`;
+    const val = /^https?:\/\//.test(m.value || '') ? `<a href="${esc(m.value)}" target="_blank">${esc(m.value)}</a>` : esc(m.value || '');
+    return `${label}: ${val}`;
+  }).join('<br>');
 }
 function coToggle(key) {
   const d = document.getElementById('co-det-' + key);

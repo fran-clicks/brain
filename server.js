@@ -450,6 +450,7 @@ async function initDb() {
     ALTER TABLE orders_cache ADD COLUMN IF NOT EXISTS ship_address JSONB;
     ALTER TABLE orders_cache ADD COLUMN IF NOT EXISTS email TEXT DEFAULT '';
     ALTER TABLE orders_cache ADD COLUMN IF NOT EXISTS is_communicator BOOLEAN DEFAULT false;
+    ALTER TABLE orders_cache ADD COLUMN IF NOT EXISTS metafields JSONB DEFAULT '[]';
     CREATE INDEX IF NOT EXISTS idx_oc_comm ON orders_cache (created_at DESC) WHERE is_communicator;
     CREATE INDEX IF NOT EXISTS idx_oc_created ON orders_cache (created_at);
     CREATE INDEX IF NOT EXISTS idx_oc_fulfilled ON orders_cache (fulfilled_at);
@@ -4008,6 +4009,7 @@ query Orders($cursor: String, $q: String, $sortKey: OrderSortKeys!) {
       displayFinancialStatus displayFulfillmentStatus
       fulfillments(first: 20) { createdAt }
       shippingAddress { address1 address2 city provinceCode zip countryCodeV2 name phone company }
+      metafields(first: 50) { nodes { namespace key value type } }
       lineItems(first: 20) { nodes { title sku quantity variantTitle product { legacyResourceId } } }
     }
   }
@@ -4042,6 +4044,7 @@ function normalizeOrder(n) {
       return ds.length ? ds[ds.length - 1] : null;
     })(),
     tags: Array.isArray(n.tags) ? n.tags : [],
+    metafields: (n.metafields?.nodes || []).map(m => ({ namespace: m.namespace, key: m.key, value: m.value, type: m.type })),
     line_items: (n.lineItems?.nodes || []).map(li => ({ title: li.title, sku: li.sku, quantity: li.quantity, variant: li.variantTitle || '', product_id: li.product?.legacyResourceId ? String(li.product.legacyResourceId) : '' }))
   };
 }
@@ -4057,10 +4060,10 @@ async function upsertShopifyOrders(orders) {
   let n = 0;
   for (const o of orders) {
     await pool.query(
-      `INSERT INTO orders_cache (shopify_id, order_number, created_at, cancelled_at, currency, total_price, country, financial_status, fulfillment_status, items, order_tags, updated_at, fulfilled_at, archived_at, cancel_reason, ship_address, email, is_communicator, synced_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,now())
+      `INSERT INTO orders_cache (shopify_id, order_number, created_at, cancelled_at, currency, total_price, country, financial_status, fulfillment_status, items, order_tags, updated_at, fulfilled_at, archived_at, cancel_reason, ship_address, email, is_communicator, metafields, synced_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,now())
        ON CONFLICT (shopify_id) DO UPDATE SET order_number=$2, created_at=$3, cancelled_at=$4, currency=$5,
-         total_price=$6, country=$7, financial_status=$8, fulfillment_status=$9, items=$10, order_tags=$11, updated_at=$12, fulfilled_at=$13, archived_at=$14, cancel_reason=$15, ship_address=$16, email=$17, is_communicator=$18, synced_at=now()`,
+         total_price=$6, country=$7, financial_status=$8, fulfillment_status=$9, items=$10, order_tags=$11, updated_at=$12, fulfilled_at=$13, archived_at=$14, cancel_reason=$15, ship_address=$16, email=$17, is_communicator=$18, metafields=$19, synced_at=now()`,
       [o.id, o.name || '', o.created_at || null, o.cancelled_at || null, o.currency || '',
        Number(o.total_price) || 0, o.country || '',
        o.financial_status || '', o.fulfillment_status || 'unfulfilled',
@@ -4068,7 +4071,8 @@ async function upsertShopifyOrders(orders) {
        JSON.stringify(o.tags || []),
        o.updated_at || null, o.fulfilled_at || null, o.archived_at || null, o.cancel_reason || '',
        o.ship_address ? JSON.stringify(o.ship_address) : null, o.email || '',
-       (o.line_items || []).some(li => String(li.product_id || '') === COMMUNICATOR_PRODUCT_ID)]);
+       (o.line_items || []).some(li => String(li.product_id || '') === COMMUNICATOR_PRODUCT_ID),
+       JSON.stringify(o.metafields || [])]);
     n++;
   }
   return n;
@@ -4123,7 +4127,7 @@ app.get('/api/communicator/orders', async (req, res) => {
   try {
     const rows = (await pool.query(
       `SELECT oc.shopify_id, oc.order_number, oc.created_at, oc.email, oc.country, oc.currency, oc.total_price,
-              oc.financial_status, oc.fulfillment_status, oc.cancelled_at, oc.ship_address, oc.items, oc.order_tags,
+              oc.financial_status, oc.fulfillment_status, oc.cancelled_at, oc.ship_address, oc.items, oc.order_tags, oc.metafields,
               fo.fsid, so.shipment_id sb_shipment_id, so.sb_order_id,
               (SELECT array_agg(DISTINCT di.imei) FROM device_imeis di WHERE ${IMEI_MATCH}) imeis,
               (SELECT coalesce(jsonb_agg(jsonb_build_object(
