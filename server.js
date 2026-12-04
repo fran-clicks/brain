@@ -5470,9 +5470,12 @@ async function buildDailyReport(idSync) {
       coalesce(sum(total_price) FILTER (WHERE d=t-7),0)::numeric r7, max(currency) cur
     FROM (SELECT total_price, currency, ${DAY} d, ${TODAY} t FROM orders_cache
           WHERE cancelled_at IS NULL AND created_at >= now() - interval '9 days') x`)).rows[0] || {};
+  // Units / Top sellers count real goods only (devices + accessories) — exclude non-product add-ons
+  // (Clicks Care coverage and the Redo Shipping & Return Protection), which get their own report lines.
+  const NONGOODS = `it->>'title' NOT ILIKE '%clicks care%' AND it->>'title' NOT ILIKE '%return protection%'`;
   const units0 = (await pool.query(`SELECT coalesce(sum((it->>'qty')::int),0)::int u
     FROM orders_cache, LATERAL jsonb_array_elements(items) it
-    WHERE cancelled_at IS NULL AND ${DAY} = ${TODAY}`)).rows[0]?.u || 0;
+    WHERE cancelled_at IS NULL AND ${DAY} = ${TODAY} AND ${NONGOODS}`)).rows[0]?.u || 0;
   const fdt = (await pool.query(`SELECT count(*)::int c FROM orders_cache
     WHERE (fulfilled_at AT TIME ZONE 'Europe/London')::date = ${TODAY}`)).rows[0]?.c || 0;
   const cur = s.cur || 'USD';
@@ -5487,7 +5490,7 @@ async function buildDailyReport(idSync) {
   const topProd = (await pool.query(`
     SELECT it->>'title' title, sum((it->>'qty')::int)::int u
     FROM orders_cache, LATERAL jsonb_array_elements(items) it
-    WHERE cancelled_at IS NULL AND ${DAY} = ${TODAY}
+    WHERE cancelled_at IS NULL AND ${DAY} = ${TODAY} AND ${NONGOODS}
     GROUP BY 1 ORDER BY 2 DESC LIMIT 3`)).rows;
   const topProdText = topProd.length ? topProd.map(r => `${slackEsc(r.title)} ×${r.u}`).join(' · ') : '_no sales yet today_';
 
