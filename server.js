@@ -5722,12 +5722,14 @@ async function buildDailyReport(idSync) {
     { type: 'section', text: { type: 'mrkdwn', text: `*📅 Yesterday (full day):* ${s.o1 || 0} orders · ${money(+s.r1, cur)}` } },
     { type: 'section', text: { type: 'mrkdwn', text: `*📆 Week-to-date:* ${money(+wm.wtd, cur)}   ·   *Month-to-date:* ${money(+wm.mtd, cur)}` } },
     { type: 'section', text: { type: 'mrkdwn', text: `*🏆 Top sellers today:* ${topProdText}` } },
+    { type: 'section', fields: [
+      { type: 'mrkdwn', text: `*🛡️ Clicks Care*\n${commCare}${commCareBreak}` },
+      { type: 'mrkdwn', text: `*🚚 Shipping & Return Protection*\n${shipProt}` }
+    ] },
     { type: 'divider' },
     { type: 'context', elements: [{ type: 'mrkdwn', text: `*📟 Communicator* · _today so far: 00:00–${new Date().toLocaleTimeString('en-GB', { timeZone: REPORT_TZ, hour: '2-digit', minute: '2-digit' })} London (partial day)_` }] },
     { type: 'section', fields: [
-      { type: 'mrkdwn', text: `*📟 Devices sold*\n${commUnits}` },
-      { type: 'mrkdwn', text: `*🛡️ Clicks Care*\n${commCare}${commCareBreak}  _(${commAttach}% attach)_` },
-      { type: 'mrkdwn', text: `*🚚 Shipping & Return Protection*\n${shipProt}` }
+      { type: 'mrkdwn', text: `*📟 Devices sold*\n${commUnits}` }
     ] },
     { type: 'section', text: { type: 'mrkdwn', text: `*🎨 Devices by colour:* ${commColText}` } },
     { type: 'section', text: { type: 'mrkdwn', text: `*⌨️ Devices by model:* ${commLayText}` } },
