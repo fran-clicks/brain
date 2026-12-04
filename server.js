@@ -1982,6 +1982,23 @@ async function syncShopifyProducts() {
   return { upserts, error: lastError };
 }
 
+// search cached Shopify products (by title / variant / sku) — used to find the Clicks Care products
+app.get('/api/shopify/product-search', async (req, res) => {
+  if (!(await isAdminReq(req))) return res.status(403).json({ error: 'admins only' });
+  const q = String(req.query.q || 'care').trim();
+  try {
+    const rows = (await pool.query(
+      `SELECT sku, title, variant_title FROM product_images
+       WHERE title ILIKE $1 OR variant_title ILIKE $1 OR sku ILIKE $1
+       ORDER BY title, variant_title, sku`, [`%${q}%`])).rows;
+    // group by product title so the list reads cleanly
+    const byTitle = {};
+    for (const r of rows) (byTitle[r.title] = byTitle[r.title] || []).push({ sku: r.sku, variant: r.variant_title });
+    const products = Object.entries(byTitle).map(([title, variants]) => ({ title, variants }));
+    res.json({ q, count: rows.length, products });
+  } catch (e) { send500(res, e, 502); }
+});
+
 // product picker: list of returned products + per-product return detail
 app.get('/api/redo/products', async (_req, res) => {
   const { rows } = await pool.query(`
